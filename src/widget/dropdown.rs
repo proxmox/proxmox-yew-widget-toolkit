@@ -646,16 +646,18 @@ impl Component for PwtDropdown {
                             },
                         )
                     };
-                    let outside_scroll = {
+                    let ancestor_scroll = {
                         let link = ctx.link().clone();
-                        let picker_ref = self.picker_ref.clone();
+                        let dropdown_ref = self.dropdown_ref.clone();
                         EventListener::new_with_options(
                             &document,
                             "scroll",
                             EventListenerOptions::run_in_capture_phase(),
                             move |event| {
-                                // ignore the picker's own list scrolling
-                                if !event_target_within(event, &[&picker_ref]) {
+                                // Only a scrolling ancestor moves the field away from the picker.
+                                // Scrolling the picker, unrelated panes, or the input (which fires
+                                // `scroll` to bring the caret into view) leaves the field in place.
+                                if event_target_is_ancestor(event, &dropdown_ref) {
                                     link.send_message(Msg::Dismiss);
                                 }
                             },
@@ -667,7 +669,7 @@ impl Component for PwtDropdown {
                             link.send_message(Msg::Dismiss);
                         })
                     };
-                    self.dismiss_listeners = vec![outside_pointerdown, outside_scroll, on_resize];
+                    self.dismiss_listeners = vec![outside_pointerdown, ancestor_scroll, on_resize];
                 } else {
                     crate::hide_popover(popover_node);
                     self.dismiss_listeners.clear();
@@ -701,6 +703,20 @@ fn event_target_within(event: &web_sys::Event, node_refs: &[&NodeRef]) -> bool {
     node_refs
         .iter()
         .any(|node_ref| node_ref.get().is_some_and(|el| el.contains(Some(&node))))
+}
+
+/// Whether the event's target is a strict ancestor of the node, such as the document or a scrolling
+/// pane around it.
+fn event_target_is_ancestor(event: &web_sys::Event, node_ref: &NodeRef) -> bool {
+    let Some(target) = event.target() else {
+        return false;
+    };
+    let Ok(target) = target.dyn_into::<web_sys::Node>() else {
+        return false;
+    };
+    node_ref
+        .get()
+        .is_some_and(|node| !target.is_same_node(Some(&node)) && target.contains(Some(&node)))
 }
 
 #[cfg(test)]
