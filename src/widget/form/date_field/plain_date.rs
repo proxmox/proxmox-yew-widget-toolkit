@@ -179,8 +179,13 @@ impl PlainDate {
         let mut month: Option<u32> = None;
         let mut day: Option<u32> = None;
 
-        fn parse_num<NUM: FromStr>(input: &str, err: String) -> Result<NUM, String> {
-            input.parse().map_err(|_| err)
+        /// Parses the first `len` bytes of the input, which are no number when they end inside a
+        /// multi-byte character.
+        fn parse_num<NUM: FromStr>(input: &str, len: usize, err: &str) -> Result<NUM, String> {
+            input
+                .get(..len)
+                .and_then(|num| num.parse().ok())
+                .ok_or_else(|| err.to_string())
         }
 
         fn find_num_length(input: &str) -> usize {
@@ -207,7 +212,7 @@ impl PlainDate {
                     if input.len() < 4 {
                         return Err("Input ends before Year".into());
                     }
-                    year = Some(parse_num(&input[..4], "Invalid year".to_string())?);
+                    year = Some(parse_num(input, 4, "Invalid year")?);
                     4
                 }
                 'y' => {
@@ -215,7 +220,7 @@ impl PlainDate {
                     if input.len() < 2 {
                         return Err("Input ends before Year".into());
                     }
-                    let y: i32 = parse_num(&input[..2], "Invalid year".to_string())?;
+                    let y: i32 = parse_num(input, 2, "Invalid year")?;
                     year = Some(y + 2000);
                     2
                 }
@@ -224,7 +229,7 @@ impl PlainDate {
                     if input.len() < 2 {
                         return Err("Input ends before Month".into());
                     }
-                    month = Some(parse_num(&input[..2], "Invalid month".to_string())?);
+                    month = Some(parse_num(input, 2, "Invalid month")?);
                     2
                 }
                 'd' => {
@@ -232,7 +237,7 @@ impl PlainDate {
                     if input.len() < 2 {
                         return Err("Input ends before Day".into());
                     }
-                    day = Some(parse_num(&input[..2], "Invalid day".to_string())?);
+                    day = Some(parse_num(input, 2, "Invalid day")?);
                     2
                 }
                 'n' => {
@@ -241,7 +246,7 @@ impl PlainDate {
                     if took == 0 {
                         return Err("Expected digit for Month".into());
                     }
-                    month = Some(parse_num(&input[..took], "Invalid month".to_string())?);
+                    month = Some(parse_num(input, took, "Invalid month")?);
                     took
                 }
                 'j' => {
@@ -250,7 +255,7 @@ impl PlainDate {
                     if took == 0 {
                         return Err("Expected digit for Day".into());
                     }
-                    day = Some(parse_num(&input[..took], "Invalid day".to_string())?);
+                    day = Some(parse_num(input, took, "Invalid day")?);
                     took
                 }
                 _ => {
@@ -262,7 +267,7 @@ impl PlainDate {
                     } else {
                         return Err("Input ends too soon.".to_string());
                     }
-                    1
+                    f_char.len_utf8()
                 }
             };
             input = &input[took..];
@@ -399,6 +404,32 @@ mod tests {
         assert!(PlainDate::from_format("2023-00-01", "Y-m-d").is_err());
         assert!(PlainDate::from_format("2023-01-32", "Y-m-d").is_err());
         assert!(PlainDate::from_format("garbage", "Y-m-d").is_err());
+    }
+
+    #[test]
+    fn test_from_format_multi_byte_characters() {
+        // a multi-byte character at every place a number is read from
+        for input in [
+            "ß",
+            "€",
+            "1ß",
+            "202ß-01-01",
+            "2023-1ß-01",
+            "2023-01-1ß",
+            "2023-01-01ß",
+        ] {
+            for fmt in ["Y-m-d", "d.m.Y", "y-n-j", "n/j/Y", "m-d", "j.n."] {
+                assert!(
+                    PlainDate::from_format(input, fmt).is_err(),
+                    "{input} as {fmt}"
+                );
+            }
+        }
+
+        let d = PlainDate::from_format("2023年12月31日", "Y年m月d日").unwrap();
+        assert_eq!((d.year(), d.month(), d.day()), (2023, 11, 31));
+        assert!(PlainDate::from_format("2023年12月31", "Y年m月d日").is_err());
+        assert!(PlainDate::from_format("2023月12月31日", "Y年m月d日").is_err());
     }
 
     #[test]
