@@ -2,11 +2,11 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use derivative::Derivative;
-use geojson::{GeoJson, Geometry};
+use geojson::{Feature, GeoJson, Geometry};
 use yew::prelude::*;
 
 use crate::prelude::*;
-use crate::widget::canvas::Path;
+use crate::widget::canvas::{Group, Path};
 use crate::widget::charts::{Coordinates, Map, MapPoint, MapPointData};
 use pwt_macros::{builder, widget};
 
@@ -62,6 +62,9 @@ impl<T: MapPointData> From<WorldPoint<T>> for MapPoint<T> {
 }
 
 /// A world map using GeoJSON data to draw SVG lines and polygons.
+///
+/// The features are drawn in their order, the polygons of a feature as areas and its line strings
+/// as lines. Each feature has its `kind` property as `data-kind` attribute for the style sheet.
 #[widget(pwt=crate,comp=WorldMapComp<T>, @element)]
 #[builder]
 #[derive(Properties, Derivative, Clone)]
@@ -110,32 +113,47 @@ impl<T: MapPointData> WorldMap<T> {
 }
 
 pub struct WorldMapComp<T: MapPointData> {
-    path: String,
+    shapes: Vec<FeatureShapes>,
     _phantom_data: PhantomData<T>,
 }
 
-fn calculate_path(geojson: &GeoJson) -> String {
-    let mut paths = Vec::new();
-    match geojson {
-        GeoJson::Geometry(geometry) => {
-            paths.append(&mut parse_geometry(geometry));
-        }
-        GeoJson::Feature(feature) => {
-            if let Some(geometry) = &feature.geometry {
-                let mut new_paths = parse_geometry(geometry);
-                paths.append(&mut new_paths);
-            }
-        }
-        GeoJson::FeatureCollection(feature_collection) => {
-            for f in feature_collection {
-                if let Some(geometry) = &f.geometry {
-                    let mut new_paths = parse_geometry(geometry);
-                    paths.append(&mut new_paths);
-                }
-            }
+/// The shapes of a GeoJSON feature as SVG path commands.
+struct FeatureShapes {
+    /// The `kind` property of the feature, so that a style sheet can tell the features apart.
+    kind: Option<AttrValue>,
+    /// The polygons of the feature.
+    areas: AttrValue,
+    /// The line strings of the feature, which are not filled.
+    lines: AttrValue,
+}
+
+impl FeatureShapes {
+    fn new(kind: Option<&str>, geometry: &Geometry) -> Self {
+        let mut areas = Vec::new();
+        let mut lines = Vec::new();
+        parse_geometry(geometry, &mut areas, &mut lines);
+        Self {
+            kind: kind.map(|kind| kind.to_owned().into()),
+            areas: areas.join(" ").into(),
+            lines: lines.join(" ").into(),
         }
     }
-    paths.join(" ")
+
+    fn from_feature(feature: &Feature) -> Option<Self> {
+        let kind = feature.property("kind").and_then(|kind| kind.as_str());
+        Some(Self::new(kind, feature.geometry.as_ref()?))
+    }
+}
+
+fn calculate_shapes(geojson: &GeoJson) -> Vec<FeatureShapes> {
+    match geojson {
+        GeoJson::Geometry(geometry) => vec![FeatureShapes::new(None, geometry)],
+        GeoJson::Feature(feature) => FeatureShapes::from_feature(feature).into_iter().collect(),
+        GeoJson::FeatureCollection(collection) => collection
+            .into_iter()
+            .filter_map(FeatureShapes::from_feature)
+            .collect(),
+    }
 }
 
 impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
@@ -143,39 +161,39 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
     type Properties = WorldMap<T>;
 
     fn create(ctx: &Context<Self>) -> Self {
-        let path = calculate_path(&ctx.props().map_data);
         Self {
-            path,
+            shapes: calculate_shapes(&ctx.props().map_data),
             _phantom_data: PhantomData::<T>,
         }
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
+        let features = self.shapes.iter().map(|feature| {
+            Group::new()
+                .class("pwt-world-map-feature")
+                .attribute("data-kind", feature.kind.clone())
+                .with_child(Path::new().d(feature.areas.clone()))
+                .with_child(Path::new().d(feature.lines.clone()).fill("none"))
+                .into()
+        });
 
-        Map::new(
-            Path::new()
-                .d(self.path.clone())
-                .style("vector-effect", "non-scaling-stroke")
-                .style("stroke-width", "0.2px")
-                .style("fill", "var(--pwt-color-neutral)")
-                .style("stroke", "var(--pwt-color-on-neutral)"),
-        )
-        .with_std_props(&props.std_props)
-        .listeners(&props.listeners)
-        .style("background-color", "var(--pwt-color-surface)")
-        .width(WIDTH)
-        .height(HEIGHT)
-        .max_zoom_level(props.max_zoom_level)
-        .info_point_radius(props.info_point_radius)
-        .points(props.points.clone())
-        .into()
+        Map::new(Group::new().children(features))
+            .with_std_props(&props.std_props)
+            .listeners(&props.listeners)
+            .class("pwt-world-map")
+            .width(WIDTH)
+            .height(HEIGHT)
+            .max_zoom_level(props.max_zoom_level)
+            .info_point_radius(props.info_point_radius)
+            .points(props.points.clone())
+            .into()
     }
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         let props = ctx.props();
         if !Rc::ptr_eq(&props.map_data, &old_props.map_data) {
-            self.path = calculate_path(&props.map_data);
+            self.shapes = calculate_shapes(&props.map_data);
         }
         true
     }
@@ -210,29 +228,26 @@ fn line_to_path(coordinates: &[Vec<f64>]) -> String {
     path
 }
 
-fn parse_geometry(geometry: &Geometry) -> Vec<String> {
-    let mut paths = Vec::new();
-
+fn parse_geometry(geometry: &Geometry, areas: &mut Vec<String>, lines: &mut Vec<String>) {
     match &geometry.value {
         geojson::Value::Polygon(polygon) => {
-            paths.append(&mut polygon.iter().map(|ring| ring_to_path(ring)).collect());
+            areas.append(&mut polygon.iter().map(|ring| ring_to_path(ring)).collect());
         }
         geojson::Value::MultiPolygon(items) => {
             for poly in items {
-                paths.append(&mut poly.iter().map(|ring| ring_to_path(ring)).collect())
+                areas.append(&mut poly.iter().map(|ring| ring_to_path(ring)).collect())
             }
         }
-        geojson::Value::LineString(line) => paths.push(line_to_path(line)),
+        geojson::Value::LineString(line) => lines.push(line_to_path(line)),
         geojson::Value::MultiLineString(line) => {
-            paths.append(&mut line.iter().map(|ring| line_to_path(ring)).collect())
+            lines.append(&mut line.iter().map(|ring| line_to_path(ring)).collect())
         }
         geojson::Value::GeometryCollection(items) => {
             for geom in items {
-                paths.append(&mut parse_geometry(geom));
+                parse_geometry(geom, areas, lines);
             }
         }
         geojson::Value::Point(_) => {}
         geojson::Value::MultiPoint(_) => {}
     }
-    paths
 }
