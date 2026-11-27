@@ -13,13 +13,13 @@ pub use map_point::{
 mod zoom_info;
 use zoom_info::ZoomInfo;
 
+use crate::client_to_svg_coords;
 use crate::dom::align::{AlignOptions, align_to, align_to_xy};
 use crate::prelude::*;
 use crate::touch::{GestureDetector, GestureDragEvent, GesturePhase, GesturePinchZoomEvent};
 use crate::widget::canvas::{Canvas, Circle, Group};
 use crate::widget::charts::map::zoom_info::ZoomAction;
 use crate::widget::{Button, Card, Container, Row, SizeObserver, Tooltip};
-use crate::{client_to_svg_coords, css};
 use pwt_macros::{builder, widget};
 
 /// x and y coordinates to represent a position
@@ -715,12 +715,10 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             .with_optional_child(info)
             .with_child(
                 Row::new()
-                    .gap(1)
                     .class("pwt-map-interaction-panel")
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-arrows-alt")
-                                .class(css::ColorScheme::Primary)
                                 .disabled(!is_zoomed)
                                 .on_activate(link.callback(|_| Msg::ButtonZoom(ZoomAction::Reset))),
                         )
@@ -729,7 +727,6 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-minus")
-                                .class(css::ColorScheme::Primary)
                                 .disabled(!is_zoomed)
                                 .on_activate(link.callback(|_| Msg::ButtonZoom(ZoomAction::Out))),
                         )
@@ -738,7 +735,6 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-plus")
-                                .class(css::ColorScheme::Primary)
                                 .disabled(fully_zoomed)
                                 .on_activate(link.callback(|_| Msg::ButtonZoom(ZoomAction::In))),
                         )
