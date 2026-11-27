@@ -293,6 +293,11 @@ pub struct Map<T: MapPointData + 'static = AttrValue> {
     #[builder]
     /// The radius for info points.
     info_point_radius: f64,
+
+    #[prop_or_default]
+    #[builder]
+    /// Additional buttons for the panel on the map, shown before the zoom buttons.
+    tools: Vec<Html>,
 }
 
 impl<T: MapPointData> Map<T> {
@@ -1065,6 +1070,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             .with_child(
                 Row::new()
                     .class("pwt-map-interaction-panel")
+                    .children(props.tools.clone())
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-arrows-alt")
