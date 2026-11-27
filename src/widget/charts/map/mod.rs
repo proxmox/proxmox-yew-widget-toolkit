@@ -1,5 +1,6 @@
 use std::marker::PhantomData;
 
+use gloo_render::{AnimationFrame, request_animation_frame};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, UnwrapThrowExt};
 
@@ -42,6 +43,14 @@ impl<T> MapPoint<T> {
         Self { coordinates, data }
     }
 }
+
+// How fast the shown view follows a change of the view: after this time in milliseconds it has
+// covered about two thirds of the way, after three times as long nearly all of it.
+const VIEW_ANIMATION_TIME_CONSTANT: f64 = 70.0;
+
+// The first frame of an animation has no frame before it to measure the time from, so assume the
+// frame time of a common display.
+const FIRST_FRAME_TIME: f64 = 1000.0 / 60.0;
 
 /// An interactive Map that handles interaction (zooming, panning) and draws
 /// [MapPoint]s on top of the given SVG element.
@@ -101,6 +110,8 @@ pub enum Msg {
     Drag(GestureDragEvent),
     UpdateInfoAlignment,
     PointerDown,
+    /// An animation frame at the given time in milliseconds.
+    AnimateView(f64),
 }
 
 #[derive(PartialEq, Clone)]
@@ -124,7 +135,14 @@ impl Cluster {
 }
 
 pub struct MapComp<T: Clone + PartialEq> {
-    zoom: ZoomInfo,
+    // the view the user asked for
+    target_view: ZoomInfo,
+    // the view that is shown, it follows the target view when a change is animated
+    shown_view: ZoomInfo,
+    // the next frame of the animation, while the shown view is on its way to the target view
+    animation_frame: Option<AnimationFrame>,
+    // the time of the last frame of the animation, its first frame has none
+    last_frame_time: Option<f64>,
     pinch_start_scale: f64,
     pinch_last_center: Coordinates,
     fit_scale: f64,
@@ -173,14 +191,14 @@ impl<T: MapPointData + 'static> MapComp<T> {
             let base = &points[index];
             let mut overlapping = Vec::new();
             let mut non_overlapping = Vec::new();
-            let base_coordinates = self.zoom.map_point(base.coordinates);
+            let base_coordinates = self.shown_view.map_point(base.coordinates);
 
             // accumulate the cluster center while partitioning, starting from the base point
             let mut x_center = base.coordinates.x;
             let mut y_center = base.coordinates.y;
             for compare_index in indices.into_iter() {
                 let p = &points[compare_index];
-                let point_coordinates = self.zoom.map_point(p.coordinates);
+                let point_coordinates = self.shown_view.map_point(p.coordinates);
                 let dx = base_coordinates.x - point_coordinates.x;
                 let dy = base_coordinates.y - point_coordinates.y;
                 if dx * dx + dy * dy < (2.0 * effective_radius).powi(2) {
@@ -217,6 +235,64 @@ impl<T: MapPointData + 'static> MapComp<T> {
             .tooltip
             .and_then(|(index, x, y)| Some((remap(index)?, x, y)));
         self.clusters = clusters;
+    }
+
+    /// Shows the target view at once.
+    fn jump_to_target_view(&mut self, ctx: &Context<Self>) {
+        // there is nothing left to do for a running animation
+        self.animation_frame = None;
+        let scale_changed = self.shown_view.get_zoom_level() != self.target_view.get_zoom_level();
+        self.shown_view = self.target_view;
+        // the points only overlap differently if the scale changes
+        if scale_changed {
+            self.cluster_points(ctx);
+        }
+    }
+
+    /// Stops a running animation where it is, so that the shown view becomes the target view.
+    fn stop_animation(&mut self) {
+        self.animation_frame = None;
+        self.target_view = self.shown_view;
+    }
+
+    /// Moves the shown view to the target view over the next animation frames.
+    fn animate_to_target_view(&mut self, ctx: &Context<Self>) {
+        if prefers_reduced_motion() {
+            self.jump_to_target_view(ctx);
+        } else if self.animation_frame.is_none() {
+            self.last_frame_time = None;
+            self.request_animation_frame(ctx);
+        }
+    }
+
+    /// Asks for the next frame of the animation. The frame is cancelled if it gets dropped.
+    fn request_animation_frame(&mut self, ctx: &Context<Self>) {
+        let link = ctx.link().clone();
+        self.animation_frame = Some(request_animation_frame(move |time| {
+            link.send_message(Msg::AnimateView(time))
+        }));
+    }
+
+    /// Moves the shown view a step towards the target view, for an animation frame at `time`.
+    fn animate_view(&mut self, ctx: &Context<Self>, time: f64) {
+        let elapsed = match self.last_frame_time {
+            // never backwards, whatever the times of the frames are
+            Some(last_frame_time) => (time - last_frame_time).max(0.0),
+            None => FIRST_FRAME_TIME,
+        };
+        self.last_frame_time = Some(time);
+        // covering the same share of the remaining way per time is independent of the frame rate
+        let fraction = 1.0 - (-elapsed / VIEW_ANIMATION_TIME_CONSTANT).exp();
+
+        let old_scale = self.shown_view.get_zoom_level();
+        if self.shown_view.approach(&self.target_view, fraction) {
+            self.animation_frame = None;
+        } else {
+            self.request_animation_frame(ctx);
+        }
+        if self.shown_view.get_zoom_level() != old_scale {
+            self.cluster_points(ctx);
+        }
     }
 
     fn align_tooltip(&self) {
@@ -261,6 +337,13 @@ impl<T: MapPointData + 'static> MapComp<T> {
     }
 }
 
+fn prefers_reduced_motion() -> bool {
+    matches!(
+        gloo_utils::window().match_media("(prefers-reduced-motion: reduce)"),
+        Ok(Some(query)) if query.matches()
+    )
+}
+
 impl<T: PartialEq + Clone> Drop for MapComp<T> {
     fn drop(&mut self) {
         gloo_utils::document()
@@ -302,7 +385,10 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             .unwrap_throw();
 
         let mut this = Self {
-            zoom,
+            target_view: zoom,
+            shown_view: zoom,
+            animation_frame: None,
+            last_frame_time: None,
             pinch_start_scale: 1.0,
             pinch_last_center: Coordinates { x: 0.0, y: 0.0 },
             svg_ref: NodeRef::default(),
@@ -334,16 +420,19 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     return false;
                 };
                 let coords = client_to_svg_coords(&svg, x as f64, y as f64);
-                if !self.zoom.update_zoom(change, coords[0], coords[1]) {
+                if !self.target_view.update_zoom(change, coords[0], coords[1]) {
                     return false;
                 }
-                self.cluster_points(ctx);
+                self.animate_to_target_view(ctx);
             }
             Msg::ButtonZoom(change) => {
-                if !self.zoom.update_zoom(change, width / 2.0, height / 2.0) {
+                if !self
+                    .target_view
+                    .update_zoom(change, width / 2.0, height / 2.0)
+                {
                     return false;
                 }
-                self.cluster_points(ctx);
+                self.animate_to_target_view(ctx);
             }
             Msg::PinchZoom(event) => {
                 let Some(svg) = self.svg_ref.get() else {
@@ -358,21 +447,23 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 let y = coords[1];
                 match event.phase {
                     GesturePhase::Start => {
-                        self.pinch_start_scale = self.zoom.get_zoom_level();
+                        // the gesture moves the map from where it is shown, not from where an
+                        // animation is heading
+                        self.stop_animation();
+                        self.pinch_start_scale = self.target_view.get_zoom_level();
                         self.pinch_last_center = Coordinates { x, y };
                     }
                     GesturePhase::Update => {
-                        self.zoom
+                        self.target_view
                             .move_pan(x - self.pinch_last_center.x, y - self.pinch_last_center.y);
                         self.pinch_last_center = Coordinates { x, y };
-                        if self.zoom.update_zoom(
+                        self.target_view.update_zoom(
                             zoom_info::ZoomAction::Scale(self.pinch_start_scale * event.scale),
                             x,
                             y,
-                        ) {
-                            // re-cluster on scale change, like wheel/button zoom
-                            self.cluster_points(ctx);
-                        }
+                        );
+                        // the map has to stay under the fingers
+                        self.jump_to_target_view(ctx);
                     }
                     GesturePhase::End => return false,
                 }
@@ -382,17 +473,20 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     // GestureDetector only emits drag events past its tap tolerance, so any drag
                     // start means a real pan; remember it to suppress the trailing click below
                     self.dragged = true;
+                    self.stop_animation();
                     self.grab_start = Some((event.x() as f64, event.y() as f64));
                 }
                 GesturePhase::Update => {
                     if let Some((start_x, start_y)) = self.grab_start {
                         let x = event.x() as f64;
                         let y = event.y() as f64;
-                        self.zoom.move_pan(
+                        self.target_view.move_pan(
                             (x - start_x) / self.fit_scale,
                             (y - start_y) / self.fit_scale,
                         );
                         self.grab_start = Some((x, y));
+                        // the map has to stay under the pointer
+                        self.jump_to_target_view(ctx);
                     }
                 }
                 GesturePhase::End => {
@@ -431,8 +525,9 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 } else {
                     self.info_visible = Some(index);
                     if let Some(cluster) = self.clusters.get(index) {
-                        self.zoom.center_point(cluster.center);
+                        self.target_view.center_point(cluster.center);
                         self.tooltip = None;
+                        self.animate_to_target_view(ctx);
                     }
                 }
             }
@@ -456,6 +551,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 self.update_info_alignment(ctx);
                 return false;
             }
+            Msg::AnimateView(time) => self.animate_view(ctx, time),
         }
         true
     }
@@ -468,7 +564,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
 
         let effective_radius = props.info_point_radius / self.fit_scale;
 
-        let zoom_level = self.zoom.get_zoom_level();
+        let zoom_level = self.target_view.get_zoom_level();
         let is_zoomed = zoom_level != 1.0;
         let fully_zoomed = zoom_level >= props.max_zoom_level;
 
@@ -484,7 +580,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             .with_child(
                 Group::new()
                     .with_child(props.map.clone())
-                    .style("transform", self.zoom.get_transform()),
+                    .style("transform", self.shown_view.get_transform()),
             );
 
         let overlay = Canvas::new()
@@ -529,10 +625,10 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 .map(|index| &ctx.props().points[*index])
                 .collect();
 
-            let center = self.zoom.map_point(cluster.center);
+            let center = self.shown_view.map_point(cluster.center);
 
             // don't render points, tooltips and info boxes that are out of bounds
-            if self.zoom.is_out_of_bounds(center) {
+            if self.shown_view.is_out_of_bounds(center) {
                 continue;
             }
 
@@ -654,16 +750,18 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             || props.height != old_props.height
             || props.max_zoom_level != old_props.max_zoom_level
         {
-            self.zoom = ZoomInfo::new(props.width, props.height, props.max_zoom_level);
+            self.target_view = ZoomInfo::new(props.width, props.height, props.max_zoom_level);
+            self.shown_view = self.target_view;
             need_clustering = true;
         }
         if props.points != old_props.points {
             need_clustering = true;
             if old_props.points.is_empty() && !props.points.is_empty() {
-                self.zoom.zoom_to_points(
+                self.target_view.zoom_to_points(
                     ctx.props().points.iter().map(|poi| poi.coordinates),
                     2.0 * props.info_point_radius,
                 );
+                self.shown_view = self.target_view;
             }
         }
 

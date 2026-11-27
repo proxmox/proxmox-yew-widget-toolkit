@@ -3,7 +3,17 @@ use crate::widget::charts::map::Coordinates;
 // ratio per zooming step
 const ZOOMING_RATIO: f64 = 1.1;
 
+// Scales this close only differ by rounding errors. A step between them can round to no step at
+// all, and a pan in proportion to it would never move then.
+const SAME_SCALE_TOLERANCE: f64 = 1e-9;
+
+// how close a view has to be to count as the same, as ratio of the scales and as pan relative to
+// the size of the map
+const REACHED_SCALE_TOLERANCE: f64 = 0.001;
+const REACHED_PAN_TOLERANCE: f64 = 0.0005;
+
 /// Represents a zooming state
+#[derive(Clone, Copy, PartialEq)]
 pub struct ZoomInfo {
     pan: (f64, f64),
     user_scale: f64,
@@ -150,6 +160,35 @@ impl ZoomInfo {
         self.zoom_to_point(mid_point, width.max(height * self.width / self.height));
     }
 
+    /// Moves the view the given fraction of the way towards `target`.
+    ///
+    /// Returns true when the target is reached, which also happens if it is nearly reached.
+    pub fn approach(&mut self, target: &ZoomInfo, fraction: f64) -> bool {
+        let ratio = target.user_scale / self.user_scale;
+        let (scale, pan_fraction) = if (ratio - 1.0).abs() < SAME_SCALE_TOLERANCE {
+            (target.user_scale, fraction)
+        } else {
+            // scales are ratios, so steps of the same factor look equally big
+            let scale = self.user_scale * ratio.powf(fraction);
+            // panning in proportion to the scale keeps the point in place that a zoom is
+            // centered on
+            let pan_fraction = (scale - self.user_scale) / (target.user_scale - self.user_scale);
+            (scale, pan_fraction)
+        };
+        self.pan.0 += (target.pan.0 - self.pan.0) * pan_fraction;
+        self.pan.1 += (target.pan.1 - self.pan.1) * pan_fraction;
+        self.user_scale = scale;
+
+        let pan_tolerance = self.width.max(self.height) * REACHED_PAN_TOLERANCE;
+        let reached = (target.user_scale / self.user_scale - 1.0).abs() <= REACHED_SCALE_TOLERANCE
+            && (target.pan.0 - self.pan.0).abs() <= pan_tolerance
+            && (target.pan.1 - self.pan.1).abs() <= pan_tolerance;
+        if reached {
+            *self = *target;
+        }
+        reached
+    }
+
     /// tests if the given point is outside the current view
     pub fn is_out_of_bounds(&self, coordinates: Coordinates) -> bool {
         !(0.0..=self.width).contains(&coordinates.x)
@@ -186,5 +225,46 @@ mod test {
         zoom.zoom_to_point(Coordinates { x: 50.0, y: 50.0 }, 100.0);
 
         assert_eq!(zoom.get_zoom_level(), 2.0);
+    }
+
+    #[test]
+    fn test_approach() {
+        let start = ZoomInfo::new(200.0, 200.0, 100.0);
+        let mut target = start;
+        target.update_zoom(ZoomAction::Scale(16.0), 50.0, 150.0);
+
+        let mut view = start;
+        assert!(!view.approach(&target, 0.5));
+        assert_eq!(view.get_zoom_level(), 4.0);
+        // the point the zoom is centered on stays where it is
+        let center = Coordinates { x: 50.0, y: 150.0 };
+        assert_eq!(view.map_point(center), center);
+
+        assert!(view.approach(&target, 1.0));
+        assert!(view == target);
+
+        // close enough counts as reached
+        let mut view = target;
+        view.move_pan(-0.05, 0.0);
+        assert!(view != target);
+        assert!(view.approach(&target, 0.1));
+        assert!(view == target);
+    }
+
+    #[test]
+    fn test_approach_rounding_error() {
+        // zooming in and out again does not always end at exactly the same scale
+        let mut target = ZoomInfo::new(200.0, 200.0, 100.0);
+        for _ in 0..7 {
+            target.update_zoom(ZoomAction::In, 50.0, 50.0);
+        }
+        let mut view = target;
+        target.update_zoom(ZoomAction::In, 150.0, 150.0);
+        target.update_zoom(ZoomAction::Out, 50.0, 50.0);
+        assert!(view.get_zoom_level() != target.get_zoom_level());
+
+        let reached = (0..100).any(|_| view.approach(&target, 0.2));
+        assert!(reached);
+        assert!(view == target);
     }
 }
