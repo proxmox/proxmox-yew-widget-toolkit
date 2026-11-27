@@ -2,7 +2,7 @@
 
 mod map;
 pub use map::{
-    Coordinates, Map, MapPoint, MapPointData, PointsRenderArgs, render_info_default,
+    Coordinates, Map, MapConnection, MapPoint, MapPointData, PointsRenderArgs, render_info_default,
     render_point_default, render_tooltip_default,
 };
 

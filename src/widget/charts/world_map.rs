@@ -10,7 +10,7 @@ use yew::virtual_dom::{VComp, VNode};
 
 use crate::prelude::*;
 use crate::widget::canvas::{Group, Path};
-use crate::widget::charts::{Coordinates, Map, MapPoint, MapPointData};
+use crate::widget::charts::{Coordinates, Map, MapConnection, MapPoint, MapPointData};
 use pwt_macros::{builder, widget};
 
 // the constant size of the svg viewport. also use to project lon/lat to svg coordinates
@@ -83,6 +83,11 @@ pub struct WorldMap<T: MapPointData + 'static> {
     #[prop_or_default]
     /// A list of points to highlight on the map.
     points: Vec<MapPoint<T>>,
+
+    #[prop_or_default]
+    #[builder]
+    /// A list of connections to draw between the points of the map. Forwarded to the inner [Map].
+    connections: Vec<MapConnection>,
 
     #[prop_or(30.0)]
     #[builder]
@@ -340,6 +345,7 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
             .max_zoom_level(props.max_zoom_level)
             .info_point_radius(props.info_point_radius)
             .points(props.points.clone())
+            .connections(props.connections.clone())
             .into()
     }
 
