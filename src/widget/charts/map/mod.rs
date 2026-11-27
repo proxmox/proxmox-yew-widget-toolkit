@@ -142,6 +142,14 @@ fn connection_label_fits(label: &str, length: f64) -> bool {
     length >= width * CONNECTION_LABEL_MIN_LENGTH_FACTOR
 }
 
+// The room a label of a point needs is estimated from the number of its characters and these
+// sizes of a character in screen pixels.
+const POINT_LABEL_CHAR_WIDTH: f64 = 6.5;
+const POINT_LABEL_HEIGHT: f64 = 14.0;
+
+// how far the drawing of a point reaches, relative to its radius
+const POINT_REACH: f64 = 1.6;
+
 // How fast the shown view follows a change of the view: after this time in milliseconds it has
 // covered about two thirds of the way, after three times as long nearly all of it.
 const VIEW_ANIMATION_TIME_CONSTANT: f64 = 70.0;
@@ -270,6 +278,106 @@ impl ConnectionCurve {
     }
 }
 
+/// An area on the map that something is drawn in.
+#[derive(Clone, Copy)]
+struct Area {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl Area {
+    fn around(center: Coordinates, half_width: f64, half_height: f64) -> Self {
+        Self {
+            left: center.x - half_width,
+            top: center.y - half_height,
+            right: center.x + half_width,
+            bottom: center.y + half_height,
+        }
+    }
+
+    fn overlaps(&self, other: &Area) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+}
+
+/// Where the label of a point is drawn.
+#[derive(Debug, PartialEq)]
+struct PointLabel {
+    text: AttrValue,
+    /// The `text-anchor` of the label, so which part of it is at the position.
+    anchor: &'static str,
+    position: Coordinates,
+}
+
+/// Finds a place for the labels of points, each given as its center, radius and label.
+///
+/// A label is next to its point, where it does not cover a point or another label and is inside
+/// of the map with the given size. Labels without such a place are left out. `pixel_size` is the
+/// size of a screen pixel on the map.
+fn place_point_labels(
+    points: &[(Coordinates, f64, Option<AttrValue>)],
+    pixel_size: f64,
+    width: f64,
+    height: f64,
+) -> Vec<PointLabel> {
+    let reach = |radius: f64| radius * POINT_REACH;
+    let mut taken: Vec<Area> = points
+        .iter()
+        .map(|&(center, radius, _)| Area::around(center, reach(radius), reach(radius)))
+        .collect();
+
+    let mut labels = Vec::new();
+    for (center, radius, text) in points {
+        let Some(text) = text else {
+            continue;
+        };
+        let half_width = text.chars().count() as f64 * POINT_LABEL_CHAR_WIDTH * pixel_size / 2.0;
+        let half_height = POINT_LABEL_HEIGHT * pixel_size / 2.0;
+        let distance = reach(*radius) + 2.0 * pixel_size;
+
+        // to the right, to the left, below and above the point
+        let candidates = [
+            ("start", distance, 0.0, half_width),
+            ("end", -distance, 0.0, -half_width),
+            ("middle", 0.0, distance + half_height, 0.0),
+            ("middle", 0.0, -distance - half_height, 0.0),
+        ];
+        let place = candidates
+            .into_iter()
+            .find_map(|(anchor, dx, dy, to_middle)| {
+                let position = Coordinates {
+                    x: center.x + dx,
+                    y: center.y + dy,
+                };
+                let middle = Coordinates {
+                    x: position.x + to_middle,
+                    y: position.y,
+                };
+                let area = Area::around(middle, half_width, half_height);
+                let inside = area.left >= 0.0
+                    && area.top >= 0.0
+                    && area.right <= width
+                    && area.bottom <= height;
+                let free = inside && !taken.iter().any(|other| area.overlaps(other));
+                free.then_some((anchor, position, area))
+            });
+        if let Some((anchor, position, area)) = place {
+            taken.push(area);
+            labels.push(PointLabel {
+                text: text.clone(),
+                anchor,
+                position,
+            });
+        }
+    }
+    labels
+}
+
 /// An interactive Map that handles interaction (zooming, panning) and draws
 /// [MapPoint]s on top of the given SVG element.
 ///
@@ -318,6 +426,11 @@ pub struct Map<T: MapPointData + 'static = AttrValue> {
     #[builder]
     /// Additional buttons for the panel on the map, shown before the zoom buttons.
     tools: Vec<Html>,
+
+    #[prop_or_default]
+    #[builder]
+    /// Show the labels of the points next to them, where there is room for it.
+    show_labels: bool,
 }
 
 impl<T: MapPointData> Map<T> {
@@ -997,6 +1110,8 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
         let (connections, mut tooltip) = self.render_connections(ctx, effective_radius);
         let mut points = Group::new();
         let mut info = None;
+        // what the labels of the points have to make room for
+        let mut label_points = Vec::new();
 
         for (index, cluster) in self.clusters.iter().enumerate() {
             let radius_factor = cluster.radius_factor();
@@ -1020,6 +1135,10 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 selected: self.info_visible == Some(index),
                 suggested_radius: effective_radius * radius_factor,
             };
+
+            if props.show_labels {
+                label_points.push((center, args.suggested_radius, T::render_label(&args)));
+            }
 
             let point = T::render_point(&args)
                 .onpointermove(link.callback(move |event: PointerEvent| {
@@ -1057,6 +1176,16 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 }
                 _ => {}
             }
+        }
+
+        let pixel_size = 1.0 / self.fit_scale;
+        for label in place_point_labels(&label_points, pixel_size, width, height) {
+            points.add_child(
+                Text::new(label.text)
+                    .class("pwt-map-location-label")
+                    .attribute("text-anchor", label.anchor)
+                    .position(label.position.x as f32, label.position.y as f32),
+            );
         }
 
         Container::new()
@@ -1162,6 +1291,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
 mod test {
     use super::{
         ConnectionCurve, Coordinates, MapConnection, connection_label, connection_label_fits,
+        place_point_labels,
     };
 
     #[test]
@@ -1234,5 +1364,51 @@ mod test {
         // 9 characters need a connection of 126 pixels
         assert!(connection_label_fits("Migration", 126.0));
         assert!(!connection_label_fits("Migration", 125.0));
+    }
+
+    #[test]
+    fn test_place_point_labels() {
+        let point = |x: f64, y: f64, label: &'static str| {
+            (
+                Coordinates { x, y },
+                10.0,
+                Some(yew::AttrValue::from(label)),
+            )
+        };
+        let place = |points: &[_]| -> Vec<(&'static str, f64, f64)> {
+            place_point_labels(points, 1.0, 1000.0, 500.0)
+                .into_iter()
+                .map(|label| (label.anchor, label.position.x, label.position.y))
+                .collect()
+        };
+
+        // to the right of the point, or to the left if the map ends there
+        assert_eq!(
+            place(&[point(100.0, 100.0, "one")]),
+            [("start", 118.0, 100.0)]
+        );
+        assert_eq!(
+            place(&[point(990.0, 100.0, "one")]),
+            [("end", 972.0, 100.0)]
+        );
+
+        // below if there are points on both sides, and above if also below is no room
+        let neighbors = [point(60.0, 100.0, "left"), point(140.0, 100.0, "right")];
+        let mut points = vec![point(100.0, 100.0, "one")];
+        points.extend(neighbors.clone());
+        assert_eq!(place(&points)[0], ("middle", 100.0, 125.0));
+        points[0] = point(100.0, 480.0, "one");
+        points[1].0.y = 480.0;
+        points[2].0.y = 480.0;
+        assert_eq!(place(&points)[0], ("middle", 100.0, 455.0));
+
+        // a label without room is left out
+        let points = [
+            point(30.0, 100.0, "one"),
+            point(30.0, 200.0, "far too long for this map"),
+        ];
+        let labels = place_point_labels(&points, 1.0, 80.0, 500.0);
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].text, "one");
     }
 }

@@ -130,6 +130,11 @@ pub struct WorldMap<T: MapPointData + 'static> {
     /// A map that is created later with the same state ID restores it.
     state_id: Option<StorageLocation>,
 
+    #[prop_or_default]
+    #[builder]
+    /// Show the labels of the points next to them. Forwarded to the inner [Map].
+    show_labels: bool,
+
     // the map is big, and it would be compared for every render of the parent otherwise
     #[derivative(PartialEq(compare_with = "Rc::ptr_eq"))]
     map_data: Rc<GeoJson>,
@@ -540,6 +545,7 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
             .listeners(&props.listeners)
             .class("pwt-world-map")
             .tools(vec![night_button.into()])
+            .show_labels(props.show_labels)
             .width(WIDTH)
             .height(HEIGHT)
             .max_zoom_level(props.max_zoom_level)

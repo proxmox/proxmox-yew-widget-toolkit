@@ -135,6 +135,16 @@ pub trait MapPointData: PartialEq + Clone {
         render_point_default(args)
     }
 
+    /// The label that is shown next to a cluster of points, if there is room for it.
+    ///
+    /// By default that is the title of a single point, clusters of several points have none.
+    fn render_label(args: &PointsRenderArgs<Self>) -> Option<AttrValue> {
+        match args.points {
+            [point] => Some(point.data.render_title()),
+            _ => None,
+        }
+    }
+
     /// Render the info box for a cluster of points.
     ///
     /// Uses [render_info_default] by default.
