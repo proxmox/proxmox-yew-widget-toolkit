@@ -106,6 +106,19 @@ struct Cluster {
     indices: Vec<usize>,
 }
 
+impl Cluster {
+    // the factor by which a cluster is drawn bigger than a single point
+    fn radius_factor(&self) -> f64 {
+        let len = self.indices.len() as f64;
+        if len > 1.0 {
+            // grow logarithmically but not too big
+            1.0 + len.log2() * 0.3
+        } else {
+            1.0
+        }
+    }
+}
+
 pub struct MapComp<T: Clone + PartialEq> {
     zoom: ZoomInfo,
     pinch_start_scale: f64,
@@ -474,13 +487,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
         let mut info = None;
 
         for (index, cluster) in self.clusters.iter().enumerate() {
-            let len = cluster.indices.len() as f64;
-            let radius_factor = if len > 1.0 {
-                // grow logarithmically but not too big
-                1.0 + len.log2() * 0.3
-            } else {
-                1.0
-            };
+            let radius_factor = cluster.radius_factor();
 
             let points_of_interest: Vec<_> = cluster
                 .indices
