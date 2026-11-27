@@ -31,6 +31,13 @@ impl MenuPopper {
                     .align_width(true)
                     .offset(0.0, 1.0)
                     .viewport_padding(5.0)
+                    // above, before trying next to it, where it would cover what is beside the
+                    // base
+                    .with_fallback_placement(
+                        Point::TopStart,
+                        Point::BottomStart,
+                        GrowDirection::StartEnd,
+                    )
                     .with_fallback_placement(
                         Point::TopEnd,
                         Point::TopStart,
