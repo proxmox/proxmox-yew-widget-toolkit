@@ -215,6 +215,18 @@ impl<T: MapPointData + 'static> MapComp<T> {
         self.clusters = clusters;
     }
 
+    fn align_tooltip(&self) {
+        if let Some((_, x, y)) = self.tooltip
+            && let Some(el) = self.tooltip_ref.get()
+        {
+            let _ = align_to_xy(
+                el,
+                (x as f64 + 10.0, y as f64 + 10.0),
+                crate::dom::align::Point::TopStart,
+            );
+        }
+    }
+
     fn update_info_alignment(&self, ctx: &Context<Self>) {
         if let (Some(_), Some(anchor), Some(el)) = (
             self.info_visible,
@@ -399,11 +411,15 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 self.fit_scale = fit_scale;
                 self.cluster_points(ctx);
             }
-            Msg::Tooltip(index) => {
-                if index.is_none() && self.tooltip.is_none() {
+            Msg::Tooltip(tooltip) => {
+                let target = |tooltip: Option<(usize, i32, i32)>| Some(tooltip?.0);
+                let same_target = target(self.tooltip) == target(tooltip);
+                self.tooltip = tooltip;
+                if same_target {
+                    // only the pointer moved, which does not need a render
+                    self.align_tooltip();
                     return false;
                 }
-                self.tooltip = index;
             }
             Msg::ToggleInfo(index) => {
                 if self.info_visible == Some(index) {
@@ -655,15 +671,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, _first_render: bool) {
-        if let &Some((_, x, y)) = &self.tooltip
-            && let Some(el) = self.tooltip_ref.get()
-        {
-            let _ = align_to_xy(
-                el,
-                (x as f64 + 10.0, y as f64 + 10.0),
-                crate::dom::align::Point::TopStart,
-            );
-        }
+        self.align_tooltip();
         self.update_info_alignment(ctx);
     }
 }
