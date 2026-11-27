@@ -431,12 +431,27 @@ pub struct Map<T: MapPointData + 'static = AttrValue> {
     #[builder]
     /// Show the labels of the points next to them, where there is room for it.
     show_labels: bool,
+
+    #[prop_or_default]
+    /// Shown in a corner of the map, for example a summary of what is on it.
+    status: Option<Html>,
 }
 
 impl<T: MapPointData> Map<T> {
     /// Creates a new interactive map with the given background SVG map element
     pub fn new(map: impl Into<Html>) -> Self {
         yew::props!(Self { map: map.into() })
+    }
+
+    /// Builder style method to set what is shown in a corner of the map.
+    pub fn status(mut self, status: impl Into<Html>) -> Self {
+        self.set_status(status);
+        self
+    }
+
+    /// Method to set what is shown in a corner of the map.
+    pub fn set_status(&mut self, status: impl Into<Html>) {
+        self.status = Some(status.into());
     }
 }
 
@@ -1188,6 +1203,11 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             );
         }
 
+        let status = props
+            .status
+            .clone()
+            .map(|status| Container::new().class("pwt-map-status").with_child(status));
+
         Container::new()
             .with_std_props(&props.std_props)
             .listeners(&props.listeners)
@@ -1220,6 +1240,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
             ))
             .with_optional_child(tooltip)
             .with_optional_child(info)
+            .with_optional_child(status)
             .with_child(
                 Row::new()
                     .class("pwt-map-interaction-panel")

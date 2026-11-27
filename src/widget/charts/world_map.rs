@@ -135,6 +135,10 @@ pub struct WorldMap<T: MapPointData + 'static> {
     /// Show the labels of the points next to them. Forwarded to the inner [Map].
     show_labels: bool,
 
+    #[prop_or_default]
+    /// Shown in a corner of the map. Forwarded to the inner [Map].
+    status: Option<Html>,
+
     // the map is big, and it would be compared for every render of the parent otherwise
     #[derivative(PartialEq(compare_with = "Rc::ptr_eq"))]
     map_data: Rc<GeoJson>,
@@ -156,6 +160,17 @@ impl<T: MapPointData> WorldMap<T> {
     /// Method to set the persistent state ID.
     pub fn set_state_id(&mut self, state_id: impl IntoStorageLocation) {
         self.state_id = state_id.into_storage_location();
+    }
+
+    /// Builder style method to set what is shown in a corner of the map.
+    pub fn status(mut self, status: impl Into<Html>) -> Self {
+        self.set_status(status);
+        self
+    }
+
+    /// Method to set what is shown in a corner of the map.
+    pub fn set_status(&mut self, status: impl Into<Html>) {
+        self.status = Some(status.into());
     }
 
     /// Set the points of the map. Converts the List into a list of [MapPoint].
@@ -540,8 +555,12 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
         )
         .tip(night_label);
 
-        Map::new(WorldMapShapes { shapes, night })
-            .with_std_props(&props.std_props)
+        let mut map = Map::new(WorldMapShapes { shapes, night });
+        if let Some(status) = &props.status {
+            map.set_status(status.clone());
+        }
+
+        map.with_std_props(&props.std_props)
             .listeners(&props.listeners)
             .class("pwt-world-map")
             .tools(vec![night_button.into()])
