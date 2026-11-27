@@ -120,6 +120,10 @@ const CONNECTION_CURVATURE: f64 = 0.2;
 // the length of the arrow head of a connection in screen pixels
 const CONNECTION_ARROW_SIZE: f64 = 9.0;
 
+// How much the shadow of a connection bends, relative to the connection itself. The flatter
+// shadow lets the connection look like it rises above the map.
+const CONNECTION_SHADOW_BEND: f64 = 0.5;
+
 // A pulse of a connection is drawn as several parts on top of each other that all end at its
 // head. These are their lengths relative to the whole pulse. The style sheet draws the shorter
 // ones stronger, so that the pulse fades out towards its tail.
@@ -218,6 +222,22 @@ impl ConnectionCurve {
         format!(
             "M{:.2},{:.2} Q{:.2},{:.2} {:.2},{:.2}",
             self.start.x, self.start.y, self.control.x, self.control.y, self.end.x, self.end.y
+        )
+    }
+
+    /// The SVG path commands for the shadow of the curve, which bends less than the curve.
+    fn shadow_path(&self) -> String {
+        let bend = |from_chord: f64, control: f64| {
+            from_chord + (control - from_chord) * CONNECTION_SHADOW_BEND
+        };
+        format!(
+            "M{:.2},{:.2} Q{:.2},{:.2} {:.2},{:.2}",
+            self.start.x,
+            self.start.y,
+            bend((self.start.x + self.end.x) / 2.0, self.control.x),
+            bend((self.start.y + self.end.y) / 2.0, self.control.y),
+            self.end.x,
+            self.end.y
         )
     }
 
@@ -600,7 +620,11 @@ impl<T: MapPointData + 'static> MapComp<T> {
             };
             let path = curve.path();
 
-            let mut connection = Group::new().class("pwt-map-connection");
+            let mut connection = Group::new().class("pwt-map-connection").with_child(
+                Path::new()
+                    .class("pwt-map-connection-shadow")
+                    .d(curve.shadow_path()),
+            );
 
             let tooltips: Vec<Html> = group
                 .connections
@@ -1186,6 +1210,9 @@ mod test {
             "M50.00,100.00 L45.00,90.00 L55.00,90.00 Z"
         );
         assert_eq!(curve.span(), (50.0f64 * 50.0 + 100.0 * 100.0).sqrt());
+
+        // the shadow bends less, so its control point is closer to the middle of both ends
+        assert_eq!(curve.shadow_path(), "M0.00,0.00 Q37.50,25.00 50.00,100.00");
     }
 
     #[test]
