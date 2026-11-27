@@ -5,12 +5,17 @@ use std::rc::Rc;
 
 use derivative::Derivative;
 use geojson::{Feature, GeoJson, Geometry};
+use gloo_timers::callback::Interval;
 use yew::prelude::*;
 use yew::virtual_dom::{VComp, VNode};
 
 use crate::prelude::*;
+use crate::props::{IntoStorageLocation, StorageLocation};
+use crate::state::PersistentState;
 use crate::widget::canvas::{Group, Path};
+use crate::widget::charts::alpha_image::alpha_image_data_url;
 use crate::widget::charts::{Coordinates, Map, MapConnection, MapPoint, MapPointData};
+use crate::widget::{Button, Tooltip};
 use pwt_macros::{builder, widget};
 
 // the constant size of the svg viewport. also use to project lon/lat to svg coordinates
@@ -28,6 +33,19 @@ const REGION_SIZE: f64 = WIDTH / 12.0;
 
 // the distance between the lines of the graticule in degrees
 const GRATICULE_STEP: usize = 30;
+
+// The size of the image that shades the night, which has one pixel per two degrees. It is
+// stretched over the map, which makes the already soft edge of the night even smoother. It shows
+// the world twice, to also cover the space to the left and right of the map in a wide container.
+const NIGHT_IMAGE_WIDTH: usize = 360;
+const NIGHT_IMAGE_HEIGHT: usize = 90;
+
+// The sine of how far the sun is below the horizon when it is as dark as it gets on the map, in
+// between is twilight. 12 degrees are the end of the nautical twilight.
+const NIGHT_SIN_DEPTH: f64 = 0.2079;
+
+// how often the night moves on in milliseconds, the sun does a quarter of a degree per minute
+const NIGHT_UPDATE_INTERVAL: u32 = 60_000;
 
 /// Represents a Location in the world using the geographic coordinate system.
 #[derive(Clone, Copy, PartialEq)]
@@ -99,6 +117,19 @@ pub struct WorldMap<T: MapPointData + 'static> {
     /// The radius for info points. Forwarded to the inner [Map].
     info_point_radius: f64,
 
+    #[prop_or_default]
+    #[builder]
+    /// Shade the part of the world where it currently is night.
+    ///
+    /// The user can change that with a button on the map.
+    show_night: bool,
+
+    #[prop_or_default]
+    /// Where to remember what the user changed on the map.
+    ///
+    /// A map that is created later with the same state ID restores it.
+    state_id: Option<StorageLocation>,
+
     // the map is big, and it would be compared for every render of the parent otherwise
     #[derivative(PartialEq(compare_with = "Rc::ptr_eq"))]
     map_data: Rc<GeoJson>,
@@ -109,6 +140,17 @@ impl<T: MapPointData> WorldMap<T> {
     /// around
     pub fn new(map_data: Rc<GeoJson>) -> Self {
         yew::props!(Self { map_data })
+    }
+
+    /// Builder style method to set the persistent state ID.
+    pub fn state_id(mut self, state_id: impl IntoStorageLocation) -> Self {
+        self.set_state_id(state_id);
+        self
+    }
+
+    /// Method to set the persistent state ID.
+    pub fn set_state_id(&mut self, state_id: impl IntoStorageLocation) {
+        self.state_id = state_id.into_storage_location();
     }
 
     /// Set the points of the map. Converts the List into a list of [MapPoint].
@@ -127,8 +169,17 @@ impl<T: MapPointData> WorldMap<T> {
     }
 }
 
+pub enum Msg {
+    UpdateNight,
+    ToggleNight,
+}
+
 pub struct WorldMapComp<T: MapPointData> {
     shapes: Rc<Vec<FeatureShapes>>,
+    // what the user chose with the button, if anything
+    show_night: Option<bool>,
+    // the image that shades the night as data URL, with the timer that updates it
+    night: Option<(AttrValue, Interval)>,
     _phantom_data: PhantomData<T>,
 }
 
@@ -266,6 +317,73 @@ fn graticule() -> String {
     path
 }
 
+/// Where on the world the sun is in the zenith.
+struct Sun(Location);
+
+impl Sun {
+    /// The position of the sun at the given time in milliseconds since the Unix epoch.
+    ///
+    /// Uses the low precision formulas of the Astronomical Almanac, which are far more accurate
+    /// than what one can see on a map of the world.
+    fn at(time: f64) -> Self {
+        // days since 2000-01-01 12:00 UTC
+        let days = time / 86_400_000.0 - 10_957.5;
+
+        let mean_longitude = (280.460 + 0.985_647_4 * days).to_radians();
+        let mean_anomaly = (357.528 + 0.985_600_3 * days).to_radians();
+        let ecliptic_longitude = mean_longitude
+            + (1.915 * mean_anomaly.sin() + 0.020 * (2.0 * mean_anomaly).sin()).to_radians();
+        let obliquity = (23.439 - 0.000_000_4 * days).to_radians();
+
+        let declination = (obliquity.sin() * ecliptic_longitude.sin()).asin();
+        let right_ascension =
+            (obliquity.cos() * ecliptic_longitude.sin()).atan2(ecliptic_longitude.cos());
+        // how far the earth has turned, as sidereal time of the prime meridian
+        let rotation = (280.460_618_37 + 360.985_647_366_29 * days).to_radians();
+
+        let longitude = (right_ascension - rotation).to_degrees();
+        Self(Location::new(
+            (longitude + 180.0).rem_euclid(360.0) - 180.0,
+            declination.to_degrees(),
+        ))
+    }
+
+    /// How dark it is everywhere on the world, from 0 for daylight to 255 for the night.
+    ///
+    /// Returns the rows of the night image from north to south, each from west to east.
+    fn night_shade(&self) -> Vec<u8> {
+        let (sin_declination, cos_declination) = self.0.latitude.to_radians().sin_cos();
+        // of the angle between the meridian of each column and the one of the sun
+        let cos_hour_angle: Vec<f64> = (0..NIGHT_IMAGE_WIDTH)
+            .map(|column| {
+                let longitude = (column as f64 + 0.5) * 720.0 / NIGHT_IMAGE_WIDTH as f64 - 360.0;
+                (longitude - self.0.longitude).to_radians().cos()
+            })
+            .collect();
+
+        let mut shade = Vec::with_capacity(NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
+        for row in 0..NIGHT_IMAGE_HEIGHT {
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / NIGHT_IMAGE_HEIGHT as f64;
+            let (sin_latitude, cos_latitude) = latitude.to_radians().sin_cos();
+            for cos_hour_angle in &cos_hour_angle {
+                // of the altitude of the sun above the horizon
+                let sin_altitude = sin_latitude * sin_declination
+                    + cos_latitude * cos_declination * cos_hour_angle;
+                let depth = (-sin_altitude / NIGHT_SIN_DEPTH).clamp(0.0, 1.0);
+                // ease in and out of the twilight
+                let depth = depth * depth * (3.0 - 2.0 * depth);
+                shade.push((depth * 255.0).round() as u8);
+            }
+        }
+        shade
+    }
+
+    /// Renders the shade of the night as black image and returns it as data URL.
+    fn night_image(&self) -> AttrValue {
+        alpha_image_data_url(NIGHT_IMAGE_WIDTH, NIGHT_IMAGE_HEIGHT, &self.night_shade()).into()
+    }
+}
+
 /// The background of a [WorldMap].
 ///
 /// The shapes are big, and a [Map] renders a lot while it is panned and zoomed. Comparing them
@@ -275,6 +393,7 @@ fn graticule() -> String {
 struct WorldMapShapes {
     #[derivative(PartialEq(compare_with = "Rc::ptr_eq"))]
     shapes: Rc<Vec<FeatureShapes>>,
+    night: Option<AttrValue>,
 }
 
 struct WorldMapShapesComp;
@@ -308,9 +427,23 @@ impl Component for WorldMapShapesComp {
                 .into()
         });
 
+        let night = props.night.clone().map(|night| {
+            html! {
+                <image
+                    class="pwt-world-map-night"
+                    href={night}
+                    x={(-WIDTH / 2.0).to_string()}
+                    width={(WIDTH * 2.0).to_string()}
+                    height={HEIGHT.to_string()}
+                    preserveAspectRatio="none"
+                />
+            }
+        });
+
         Group::new()
             .with_child(Path::new().class("pwt-world-map-graticule").d(graticule()))
             .children(features)
+            .with_optional_child(night)
             .into()
     }
 }
@@ -321,25 +454,92 @@ impl From<WorldMapShapes> for VNode {
     }
 }
 
+impl<T: MapPointData + 'static> WorldMapComp<T> {
+    fn show_night(&self, ctx: &Context<Self>) -> bool {
+        self.show_night.unwrap_or(ctx.props().show_night)
+    }
+
+    // Maps only read the choice of the user from the storage when they are created or get another
+    // state ID or default. Others that are already shown with the same state ID keep their own
+    // choice.
+    fn load_show_night(&mut self, ctx: &Context<Self>) {
+        self.show_night = match &ctx.props().state_id {
+            Some(state_id) => *PersistentState::<Option<bool>>::new(state_id.clone()),
+            None => None,
+        };
+    }
+
+    fn update_night(&mut self, ctx: &Context<Self>) {
+        self.night = if self.show_night(ctx) {
+            let image = Sun::at(js_sys::Date::now()).night_image();
+            let timer = match self.night.take() {
+                Some((_, timer)) => timer,
+                None => {
+                    let link = ctx.link().clone();
+                    Interval::new(NIGHT_UPDATE_INTERVAL, move || {
+                        link.send_message(Msg::UpdateNight)
+                    })
+                }
+            };
+            Some((image, timer))
+        } else {
+            None
+        };
+    }
+}
+
 impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
-    type Message = ();
+    type Message = Msg;
     type Properties = WorldMap<T>;
 
     fn create(ctx: &Context<Self>) -> Self {
-        Self {
+        let mut this = Self {
             shapes: Rc::new(calculate_shapes(&ctx.props().map_data)),
+            show_night: None,
+            night: None,
             _phantom_data: PhantomData::<T>,
+        };
+        this.load_show_night(ctx);
+        this.update_night(ctx);
+        this
+    }
+
+    fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
+        match msg {
+            Msg::UpdateNight => self.update_night(ctx),
+            Msg::ToggleNight => {
+                let show_night = Some(!self.show_night(ctx));
+                self.show_night = show_night;
+                if let Some(state_id) = &ctx.props().state_id {
+                    PersistentState::<Option<bool>>::new(state_id.clone()).update(show_night);
+                }
+                self.update_night(ctx);
+            }
         }
+        true
     }
 
     fn view(&self, ctx: &Context<Self>) -> Html {
         let props = ctx.props();
         let shapes = Rc::clone(&self.shapes);
+        let night = self.night.as_ref().map(|(image, _)| image.clone());
 
-        Map::new(WorldMapShapes { shapes })
+        let show_night = self.show_night(ctx);
+        let night_label = tr!("Show where it is night");
+        let night_button = Tooltip::new(
+            Button::new_icon("fa fa-moon-o")
+                .aria_label(night_label.clone())
+                .pressed(show_night)
+                .attribute("aria-pressed", show_night.to_string())
+                .on_activate(ctx.link().callback(|_| Msg::ToggleNight)),
+        )
+        .tip(night_label);
+
+        Map::new(WorldMapShapes { shapes, night })
             .with_std_props(&props.std_props)
             .listeners(&props.listeners)
             .class("pwt-world-map")
+            .tools(vec![night_button.into()])
             .width(WIDTH)
             .height(HEIGHT)
             .max_zoom_level(props.max_zoom_level)
@@ -353,6 +553,10 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
         let props = ctx.props();
         if !Rc::ptr_eq(&props.map_data, &old_props.map_data) {
             self.shapes = Rc::new(calculate_shapes(&props.map_data));
+        }
+        if props.show_night != old_props.show_night || props.state_id != old_props.state_id {
+            self.load_show_night(ctx);
+            self.update_night(ctx);
         }
         true
     }
@@ -371,7 +575,7 @@ fn project(location: Location) -> Coordinates {
 mod test {
     use geojson::{Geometry, Value};
 
-    use super::FeatureShapes;
+    use super::{FeatureShapes, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_WIDTH, Sun};
 
     // a square with the given corner and side length in degrees
     fn square(longitude: f64, latitude: f64, size: f64) -> Vec<Vec<f64>> {
@@ -420,5 +624,48 @@ mod test {
         assert!(areas.is_empty());
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], europe_path);
+    }
+
+    #[test]
+    fn test_sun() {
+        let close = |a: f64, b: f64| (a - b).abs() < 0.2;
+
+        // 2026-06-21 12:00 UTC, the day of the solstice. The sun is a bit late then.
+        let sun = Sun::at(1_782_043_200_000.0);
+        assert!(close(sun.0.latitude, 23.44), "{}", sun.0.latitude);
+        assert!(close(sun.0.longitude, 0.46), "{}", sun.0.longitude);
+
+        // 2026-11-03 12:00 UTC, when the sun is the most ahead of the clock
+        let sun = Sun::at(1_793_707_200_000.0);
+        assert!(close(sun.0.latitude, -15.1), "{}", sun.0.latitude);
+        assert!(close(sun.0.longitude, -4.1), "{}", sun.0.longitude);
+
+        // 2026-03-20 14:46 UTC, the equinox
+        let sun = Sun::at(1_774_017_960_000.0);
+        assert!(close(sun.0.latitude, 0.0), "{}", sun.0.latitude);
+    }
+
+    #[test]
+    fn test_night_shade() {
+        // noon at the prime meridian at the solstice
+        let shade = Sun::at(1_782_043_200_000.0).night_shade();
+        assert_eq!(shade.len(), NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
+        // the image starts at 360 degrees west and 90 degrees north, with two degrees per pixel
+        let at = |longitude: i32, latitude: i32| {
+            let (column, row) = ((longitude + 360) / 2, (90 - latitude) / 2);
+            shade[row as usize * NIGHT_IMAGE_WIDTH + column as usize]
+        };
+
+        // day where the sun is, and at the north pole all around
+        assert_eq!(at(0, 23), 0);
+        assert_eq!(at(179, 89), 0);
+        // night on the other side, and at the south pole all around
+        assert_eq!(at(-180, -23), 255);
+        assert_eq!(at(0, -89), 255);
+        // twilight where the sun just went down
+        let twilight = at(95, 0);
+        assert!(twilight > 0 && twilight < 255, "{twilight}");
+        // the same once around the world
+        assert_eq!(at(95 - 360, 0), twilight);
     }
 }

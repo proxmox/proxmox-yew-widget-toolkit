@@ -1,5 +1,7 @@
 //! Chart components
 
+mod alpha_image;
+
 mod map;
 pub use map::{
     Coordinates, Map, MapConnection, MapPoint, MapPointData, PointsRenderArgs, render_info_default,
