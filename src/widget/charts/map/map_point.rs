@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::widget::canvas::{Circle, Group};
+use crate::widget::canvas::{Circle, Group, Text};
 use crate::widget::charts::map::{Coordinates, MapPoint};
 use crate::widget::{Column, container::span};
 
@@ -15,30 +15,32 @@ pub struct PointsRenderArgs<'a, T: MapPointData> {
 }
 
 /// The default renderer for a map cluster.
+///
+/// Draws a dot with a halo around it. A cluster of several points shows their number, and a
+/// selected one gets a pulsing ring.
 pub fn render_point_default<T: MapPointData>(args: &PointsRenderArgs<T>) -> Group {
+    let circle = |class: &'static str| {
+        Circle::new()
+            .class(class)
+            .cx(args.center.x)
+            .cy(args.center.y)
+    };
+    let count = args.points.len();
+
     Group::new()
         .class("pwt-map-location")
-        .with_child(
-            Circle::new()
-                .style(
-                    "--pwt-map-location-radius",
-                    format!("{:.3}px", args.suggested_radius),
-                )
-                .cx(args.center.x)
-                .cy(args.center.y),
+        .style(
+            "--pwt-map-location-radius",
+            format!("{:.3}px", args.suggested_radius),
         )
-        .with_optional_child(
-            args.selected.then_some(
-                Circle::new()
-                    .class("pwt-map-location-animated")
-                    .style(
-                        "--pwt-map-location-radius",
-                        format!("{:.3}px", args.suggested_radius),
-                    )
-                    .cx(args.center.x)
-                    .cy(args.center.y),
-            ),
-        )
+        .with_optional_child(args.selected.then(|| circle("pwt-map-location-animated")))
+        .with_child(circle("pwt-map-location-halo"))
+        .with_child(circle("pwt-map-location-dot"))
+        .with_optional_child((count > 1).then(|| {
+            Text::new(count.to_string())
+                .class("pwt-map-location-count")
+                .position(args.center.x as f32, args.center.y as f32)
+        }))
 }
 
 /// The default info renderer for a map cluster.

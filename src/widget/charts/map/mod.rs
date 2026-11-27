@@ -608,6 +608,11 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     (false, _) => None,
                 },
             )
+            // lets the style sheet size things in screen pixels, independent of the size of the map
+            .style(
+                "--pwt-map-pixel-size",
+                format!("{:.3}px", 1.0 / self.fit_scale),
+            )
             .class("pwt-map")
             .class("pwt-map-overlay")
             .attribute("viewBox", view_box);
