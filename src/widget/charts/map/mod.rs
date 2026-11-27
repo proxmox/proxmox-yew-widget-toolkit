@@ -52,6 +52,9 @@ impl<T> MapPoint<T> {
 #[derive(Properties, PartialEq, Clone)]
 pub struct Map<T: MapPointData + 'static = AttrValue> {
     /// The map as an SVG element.
+    ///
+    /// It is drawn in an SVG element of its own below the points, and does not react to the
+    /// pointer.
     map: Html,
 
     #[prop_or(1000.0)]
@@ -449,7 +452,22 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
         let is_zoomed = zoom_level != 1.0;
         let fully_zoomed = zoom_level >= props.max_zoom_level;
 
-        let svg = Canvas::new()
+        let view_box = format!("0 0 {width} {height}");
+
+        // Only the content of the overlay changes while the map stands still, for example for
+        // animations. Keeping the map itself in an element of its own saves drawing it again
+        // each time.
+        let background = Canvas::new()
+            .class("pwt-map")
+            .class("pwt-map-background")
+            .attribute("viewBox", view_box.clone())
+            .with_child(
+                Group::new()
+                    .with_child(props.map.clone())
+                    .style("transform", self.zoom.get_transform()),
+            );
+
+        let overlay = Canvas::new()
             .onwheel({
                 let link = link.clone();
                 move |event: WheelEvent| {
@@ -475,12 +493,8 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                 },
             )
             .class("pwt-map")
-            .attribute("viewBox", format!("0 0 {width} {height}"))
-            .with_child(
-                Group::new()
-                    .with_child(props.map.clone())
-                    .style("transform", self.zoom.get_transform()),
-            );
+            .class("pwt-map-overlay")
+            .attribute("viewBox", view_box);
 
         let mut points = Group::new();
         let mut tooltip = None;
@@ -550,21 +564,20 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
         Container::new()
             .with_std_props(&props.std_props)
             .listeners(&props.listeners)
-            .class(css::Display::Block)
+            .class("pwt-map-container")
             .with_child(SizeObserver::new(
                 Container::new()
-                    .class(css::Display::Flex)
-                    .class(css::JustifyContent::Center)
-                    .width("100%")
-                    .height("100%")
+                    .class("pwt-map-layers")
                     // Clicking the map background (anything but a point, which stops
                     // propagation) dismisses an open info card. The click that ends a drag goes
                     // to the gesture detector instead of the map, so listen around both.
                     .onclick(link.callback(|_| Msg::CloseInfo))
                     .onpointerdown(link.callback(|_| Msg::PointerDown))
+                    .with_child(background)
                     .with_child(
                         GestureDetector::new(
-                            svg.with_child(points)
+                            overlay
+                                .with_child(points)
                                 .into_html_with_ref(self.svg_ref.clone()),
                         )
                         .on_drag(link.callback(Msg::Drag))
