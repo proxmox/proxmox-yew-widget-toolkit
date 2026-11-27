@@ -1,6 +1,7 @@
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use derivative::Derivative;
 use geojson::{GeoJson, Geometry};
 use yew::prelude::*;
 
@@ -63,7 +64,8 @@ impl<T: MapPointData> From<WorldPoint<T>> for MapPoint<T> {
 /// A world map using GeoJSON data to draw SVG lines and polygons.
 #[widget(pwt=crate,comp=WorldMapComp<T>, @element)]
 #[builder]
-#[derive(Properties, PartialEq, Clone)]
+#[derive(Properties, Derivative, Clone)]
+#[derivative(PartialEq)]
 pub struct WorldMap<T: MapPointData + 'static> {
     #[prop_or_default]
     /// A list of points to highlight on the map.
@@ -79,6 +81,8 @@ pub struct WorldMap<T: MapPointData + 'static> {
     /// The radius for info points. Forwarded to the inner [Map].
     info_point_radius: f64,
 
+    // the map is big, and it would be compared for every render of the parent otherwise
+    #[derivative(PartialEq(compare_with = "Rc::ptr_eq"))]
     map_data: Rc<GeoJson>,
 }
 
@@ -170,7 +174,7 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         let props = ctx.props();
-        if props.map_data != old_props.map_data {
+        if !Rc::ptr_eq(&props.map_data, &old_props.map_data) {
             self.path = calculate_path(&props.map_data);
         }
         true
