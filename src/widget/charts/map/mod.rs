@@ -204,14 +204,18 @@ impl<T: MapPointData + 'static> MapComp<T> {
             });
         }
 
-        if let Some(index) = self.info_visible {
-            // keep the open card on the same set of points across re-clustering (the center
-            // shifts with zoom, so match on membership), or reset it if that cluster is gone
-            let open_indices = &self.clusters[index].indices;
-            self.info_visible = clusters
+        // Keep the open card and the tooltip on the same set of points across re-clustering (the
+        // center shifts with zoom, so match on membership), or reset them if a cluster is gone.
+        let remap = |index: usize| {
+            let indices = &self.clusters.get(index)?.indices;
+            clusters
                 .iter()
-                .position(|cluster| &cluster.indices == open_indices);
-        }
+                .position(|cluster| &cluster.indices == indices)
+        };
+        self.info_visible = self.info_visible.and_then(remap);
+        self.tooltip = self
+            .tooltip
+            .and_then(|(index, x, y)| Some((remap(index)?, x, y)));
         self.clusters = clusters;
     }
 
