@@ -26,6 +26,9 @@ const HEIGHT: f64 = WIDTH / WIDTH_RATIO;
 // paths outside of the area it has to draw, which is much cheaper than clipping one huge path.
 const REGION_SIZE: f64 = WIDTH / 12.0;
 
+// the distance between the lines of the graticule in degrees
+const GRATICULE_STEP: usize = 30;
+
 /// Represents a Location in the world using the geographic coordinate system.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Location {
@@ -244,6 +247,20 @@ fn calculate_shapes(geojson: &GeoJson) -> Vec<FeatureShapes> {
     }
 }
 
+/// The path commands for the lines of constant latitude and longitude.
+fn graticule() -> String {
+    let mut path = String::new();
+    for longitude in (GRATICULE_STEP..360).step_by(GRATICULE_STEP) {
+        let x = longitude as f64 * (WIDTH / 360.0);
+        let _ = write!(path, "M{x:.2},0V{HEIGHT:.2}");
+    }
+    for latitude in (GRATICULE_STEP..180).step_by(GRATICULE_STEP) {
+        let y = latitude as f64 * (HEIGHT / 180.0);
+        let _ = write!(path, "M0,{y:.2}H{WIDTH:.2}");
+    }
+    path
+}
+
 /// The background of a [WorldMap].
 ///
 /// The shapes are big, and a [Map] renders a lot while it is panned and zoomed. Comparing them
@@ -286,7 +303,10 @@ impl Component for WorldMapShapesComp {
                 .into()
         });
 
-        Group::new().children(features).into()
+        Group::new()
+            .with_child(Path::new().class("pwt-world-map-graticule").d(graticule()))
+            .children(features)
+            .into()
     }
 }
 
