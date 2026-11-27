@@ -97,6 +97,7 @@ pub enum Msg {
     CloseInfo,
     Drag(GestureDragEvent),
     UpdateInfoAlignment,
+    PointerDown,
 }
 
 #[derive(PartialEq, Clone)]
@@ -412,6 +413,11 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     }
                 }
             }
+            Msg::PointerDown => {
+                // not every drag ends with a click to consume, a touch pan does not
+                self.dragged = false;
+                return false;
+            }
             Msg::CloseInfo => {
                 // a pan emits a trailing click; consume it here instead of dismissing the card
                 if self.dragged {
@@ -444,12 +450,6 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
         let fully_zoomed = zoom_level >= props.max_zoom_level;
 
         let svg = Canvas::new()
-            .onclick({
-                // clicking the map background (anything but a point, which stops propagation)
-                // dismisses an open info card
-                let link = link.clone();
-                move |_| link.send_message(Msg::CloseInfo)
-            })
             .onwheel({
                 let link = link.clone();
                 move |event: WheelEvent| {
@@ -557,6 +557,11 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     .class(css::JustifyContent::Center)
                     .width("100%")
                     .height("100%")
+                    // Clicking the map background (anything but a point, which stops
+                    // propagation) dismisses an open info card. The click that ends a drag goes
+                    // to the gesture detector instead of the map, so listen around both.
+                    .onclick(link.callback(|_| Msg::CloseInfo))
+                    .onpointerdown(link.callback(|_| Msg::PointerDown))
                     .with_child(
                         GestureDetector::new(
                             svg.with_child(points)
