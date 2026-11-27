@@ -43,6 +43,49 @@ pub fn render_point_default<T: MapPointData>(args: &PointsRenderArgs<T>) -> Grou
         }))
 }
 
+/// Renders a ring that shows how the points of a cluster are divided, for example by their state.
+///
+/// Each share is a number of points and the CSS color to draw them in, starting at the top and
+/// going clockwise. Add the ring to what [render_point_default] returns.
+pub fn render_point_shares<T: MapPointData>(
+    args: &PointsRenderArgs<T>,
+    shares: &[(usize, AttrValue)],
+) -> Group {
+    let total: usize = shares.iter().map(|(count, _)| count).sum();
+    let mut ring = Group::new().class("pwt-map-location-shares");
+    let mut start = 0;
+    for (count, color) in shares.iter().filter(|(count, _)| *count > 0) {
+        ring.add_child(
+            Circle::new()
+                .cx(args.center.x)
+                .cy(args.center.y)
+                // with the circumference as 1, a share is a dash with the length of its fraction
+                .attribute("pathLength", "1")
+                .style("stroke", color.clone())
+                .style(
+                    "stroke-dasharray",
+                    format!("{:.4} 1", *count as f64 / total as f64),
+                )
+                .style(
+                    "stroke-dashoffset",
+                    format!("{:.4}", -(start as f64 / total as f64)),
+                ),
+        );
+        start += count;
+    }
+    ring
+}
+
+/// Renders a slow ping around a cluster, to draw attention to it.
+///
+/// Add it to what [render_point_default] returns.
+pub fn render_point_ping<T: MapPointData>(args: &PointsRenderArgs<T>) -> Circle {
+    Circle::new()
+        .class("pwt-map-location-ping")
+        .cx(args.center.x)
+        .cy(args.center.y)
+}
+
 /// The default info renderer for a map cluster.
 pub fn render_info_default<T: MapPointData>(args: &PointsRenderArgs<T>) -> Html {
     Column::new()

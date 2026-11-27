@@ -7,8 +7,8 @@ use wasm_bindgen::{JsCast, UnwrapThrowExt};
 
 mod map_point;
 pub use map_point::{
-    MapPointData, PointsRenderArgs, render_info_default, render_point_default,
-    render_tooltip_default,
+    MapPointData, PointsRenderArgs, render_info_default, render_point_default, render_point_ping,
+    render_point_shares, render_tooltip_default,
 };
 
 mod zoom_info;
