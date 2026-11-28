@@ -1291,6 +1291,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-arrows-alt")
+                                .aria_label(tr!("Show whole map"))
                                 .disabled(!is_zoomed)
                                 .on_activate(link.callback(|_| Msg::ButtonZoom(ZoomAction::Reset))),
                         )
@@ -1299,6 +1300,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-minus")
+                                .aria_label(tr!("Zoom out"))
                                 .disabled(!is_zoomed)
                                 .on_activate(link.callback(|_| Msg::ButtonZoom(ZoomAction::Out))),
                         )
@@ -1307,6 +1309,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
                     .with_child(
                         Tooltip::new(
                             Button::new_icon("fa fa-plus")
+                                .aria_label(tr!("Zoom in"))
                                 .disabled(fully_zoomed)
                                 .on_activate(link.callback(|_| Msg::ButtonZoom(ZoomAction::In))),
                         )
