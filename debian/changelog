@@ -1,3 +1,76 @@
+rust-pwt (0.8.24) trixie; urgency=medium
+
+  * map and world map, which need the matching styles of the widget toolkit
+    assets:
+    - points show as a dot with a halo and the number of points they combine,
+      and the buttons form one panel, to which applications can add their own.
+    - zooming and centering a point are animated, unless the user prefers
+      reduced motion. Grabbing the map stops a running animation where it is.
+    - connections between points are drawn as curves with an arrow head and
+      moving pulses, with optional labels and tooltips, for example for
+      migrations.
+    - new helpers show the shares of states as a ring around a point and let
+      a point pulse.
+    - the labels of the points can show next to them where there is room, and
+      a status in a corner of the map.
+    - the world map can shade the part of the world where it is night, with a
+      button to turn it off and on. With the new state ID, the choice is kept
+      for maps opened later.
+    - the world map draws polygons as areas and line strings as lines, for
+      example for borders, and shows a graticule.
+    - panning and zooming are faster, as the world map is split into one path
+      per region and drawn in a layer of its own below the points. Moving the
+      pointer over the same point no longer renders the map again.
+    - the info card closes with the first click after a drag, and stays in
+      place while the map is hidden. The info card and the tooltip stay on
+      their points when they are clustered anew, and close if a new list of
+      points no longer has them at the same place.
+    - the zoom buttons and the night button have an accessible name.
+
+  * menu: open the menu of a button above it if there is no room below,
+    instead of next to it, where it covered the neighboring buttons.
+
+  * page stack:
+    - add hero animations: a widget with the same tag on the old and the new
+      page flies from its old place to its new one, for example a thumbnail
+      that grows into the header of a detail page.
+    - add the parallax and zoom animation styles, and describe all styles
+      with a guide for choosing one.
+    - keyed pages are kept with their state and scroll position when their
+      properties change, instead of being created again.
+    - a leaving page keeps its navigation context until its animation ended,
+      so it no longer shows the content of the new route while sliding away.
+      The material app gives each page the context of its own route.
+    - an animation inside a page, like the ripple of a button, no longer ends
+      the page transition early.
+
+  * scaffold: the floating action button stays out of page transitions, as
+    Material Design asks, and one on both pages flies to its new place.
+
+  * navigation container and material app: strip the basename of the router,
+    so routes match and are pushed correctly in apps with a basename.
+
+  * tab bar: keeping the open tab in view no longer scrolls a page transition
+    around the bar.
+
+  * snackbar manager: the timeout of a dismissed snackbar no longer closes the
+    snackbar shown after it.
+
+  * split pane: WebKit no longer selects text while dragging the divider, which
+    needs the matching styles of the widget toolkit assets.
+
+  * theme density selector: translate the names of the densities.
+
+  * language selector: show the column headers in the current language.
+
+  * date field: typing a multi-byte character, like "ß" or "€", no longer
+    panics, nor does a format with a multi-byte literal, like "Y年m月d日".
+
+  * dropdown: the picker of an editable dropdown no longer closes right after
+    opening while the text is wider than the input.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sun, 29 Nov 2026 00:04:00 +0100
+
 rust-pwt (0.8.23) trixie; urgency=medium
 
   * button: translate the refresh button's accessible name and also show it
