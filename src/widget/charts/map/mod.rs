@@ -546,6 +546,21 @@ fn group_connections<'a>(
     groups
 }
 
+/// Whether the points of a cluster are the same in a new list of points.
+///
+/// Clusters refer to their points by index, so once a point before them is removed or added, these
+/// indices belong to other points. A point counts as the same if it is still at the same place, so
+/// that new data for the same points, such as a changed status, keeps them.
+fn same_points<T>(cluster: &Cluster, old_points: &[MapPoint<T>], points: &[MapPoint<T>]) -> bool {
+    cluster
+        .indices
+        .iter()
+        .all(|&index| match (old_points.get(index), points.get(index)) {
+            (Some(old), Some(new)) => old.coordinates == new.coordinates,
+            _ => false,
+        })
+}
+
 pub struct MapComp<T: Clone + PartialEq> {
     // the view the user asked for
     target_view: ZoomInfo,
@@ -653,6 +668,27 @@ impl<T: MapPointData + 'static> MapComp<T> {
             Some((target, x, y))
         });
         self.clusters = clusters;
+    }
+
+    /// Closes the info card and the tooltip if their points are not the same in the new list.
+    fn close_for_moved_points(&mut self, old_points: &[MapPoint<T>], points: &[MapPoint<T>]) {
+        let unchanged = |cluster: usize| {
+            self.clusters
+                .get(cluster)
+                .is_some_and(|cluster| same_points(cluster, old_points, points))
+        };
+        let info_unchanged = self.info_visible.is_none_or(unchanged);
+        let tooltip_unchanged = match self.tooltip {
+            None => true,
+            Some((TooltipTarget::Cluster(index), _, _)) => unchanged(index),
+            Some((TooltipTarget::Connection(from, to), _, _)) => unchanged(from) && unchanged(to),
+        };
+        if !info_unchanged {
+            self.info_visible = None;
+        }
+        if !tooltip_unchanged {
+            self.tooltip = None;
+        }
     }
 
     /// Shows the target view at once.
@@ -1293,6 +1329,7 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
         }
         if props.points != old_props.points {
             need_clustering = true;
+            self.close_for_moved_points(&old_props.points, &props.points);
             if old_props.points.is_empty() && !props.points.is_empty() {
                 self.target_view.zoom_to_points(
                     ctx.props().points.iter().map(|poi| poi.coordinates),
@@ -1318,8 +1355,8 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
 #[cfg(test)]
 mod test {
     use super::{
-        Cluster, ConnectionCurve, Coordinates, MapConnection, connection_label,
-        connection_label_fits, group_connections, place_point_labels,
+        Cluster, ConnectionCurve, Coordinates, MapConnection, MapPoint, connection_label,
+        connection_label_fits, group_connections, place_point_labels, same_points,
     };
 
     #[test]
@@ -1421,6 +1458,24 @@ mod test {
                 (1, 0, vec!["back".into()])
             ]
         );
+    }
+
+    #[test]
+    fn test_same_points() {
+        let point = |x: f64, data: &'static str| MapPoint::new(Coordinates { x, y: 0.0 }, data);
+        let cluster = |indices: &[usize]| Cluster {
+            center: Coordinates { x: 0.0, y: 0.0 },
+            indices: indices.to_vec(),
+        };
+        let old = [point(1.0, "a"), point(2.0, "b")];
+
+        // new data at the same place, and points added after them, keep them
+        let new = [point(1.0, "a, changed"), point(2.0, "b"), point(3.0, "c")];
+        assert!(same_points(&cluster(&[0, 1]), &old, &new));
+        // after removing the first point, its index belongs to the second one
+        let new = [point(2.0, "b")];
+        assert!(!same_points(&cluster(&[0]), &old, &new));
+        assert!(!same_points(&cluster(&[1]), &old, &new));
     }
 
     #[test]
