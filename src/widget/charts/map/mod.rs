@@ -1318,8 +1318,8 @@ impl<T: MapPointData + 'static> yew::Component for MapComp<T> {
 #[cfg(test)]
 mod test {
     use super::{
-        ConnectionCurve, Coordinates, MapConnection, connection_label, connection_label_fits,
-        place_point_labels,
+        Cluster, ConnectionCurve, Coordinates, MapConnection, connection_label,
+        connection_label_fits, group_connections, place_point_labels,
     };
 
     #[test]
@@ -1371,6 +1371,56 @@ mod test {
 
         // the shadow bends less, so its control point is closer to the middle of both ends
         assert_eq!(curve.shadow_path(), "M0.00,0.00 Q37.50,25.00 50.00,100.00");
+    }
+
+    #[test]
+    fn test_group_connections() {
+        let connections = [
+            MapConnection::new(0, 1).label("there"),
+            MapConnection::new(1, 0).label("back"),
+            MapConnection::new(0, 2).label("further"),
+            MapConnection::new(0, 3).label("nowhere"),
+        ];
+        let groups = |clusters: &[&[usize]]| -> Vec<(usize, usize, Vec<String>)> {
+            let clusters: Vec<Cluster> = clusters
+                .iter()
+                .map(|indices| Cluster {
+                    center: Coordinates { x: 0.0, y: 0.0 },
+                    indices: indices.to_vec(),
+                })
+                .collect();
+            group_connections(&clusters, 3, &connections)
+                .into_iter()
+                .map(|group| {
+                    let labels = group.connections.iter();
+                    let labels = labels.filter_map(|c| c.label.as_ref().map(|l| l.to_string()));
+                    (group.from, group.to, labels.collect())
+                })
+                .collect()
+        };
+
+        // each direction on its own, and nothing inside of a cluster or to a missing point
+        assert_eq!(
+            groups(&[&[0, 2], &[1]]),
+            [(0, 1, vec!["there".into()]), (1, 0, vec!["back".into()])]
+        );
+        // a connection shows up once its points are apart
+        assert_eq!(
+            groups(&[&[2], &[1], &[0]]),
+            [
+                (2, 1, vec!["there".into()]),
+                (1, 2, vec!["back".into()]),
+                (2, 0, vec!["further".into()])
+            ]
+        );
+        // and shares the curve with others between the same clusters
+        assert_eq!(
+            groups(&[&[0], &[1, 2]]),
+            [
+                (0, 1, vec!["there".into(), "further".into()]),
+                (1, 0, vec!["back".into()])
+            ]
+        );
     }
 
     #[test]
