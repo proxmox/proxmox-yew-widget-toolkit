@@ -659,7 +659,8 @@ impl<T: MapPointData + 'static> MapComp<T> {
             None => FIRST_FRAME_TIME,
         };
         self.last_frame_time = Some(time);
-        // covering the same share of the remaining way per time is independent of the frame rate
+        // in equal times the shown view covers the same share of the remaining way, whatever the
+        // frame rate is
         let fraction = 1.0 - (-elapsed / VIEW_ANIMATION_TIME_CONSTANT).exp();
 
         let old_scale = self.shown_view.get_zoom_level();
@@ -1413,7 +1414,7 @@ mod test {
             [("end", 972.0, 100.0)]
         );
 
-        // below if there are points on both sides, and above if also below is no room
+        // below if there are points on both sides, or above if the map ends below
         let neighbors = [point(60.0, 100.0, "left"), point(140.0, 100.0, "right")];
         let mut points = vec![point(100.0, 100.0, "one")];
         points.extend(neighbors.clone());

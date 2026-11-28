@@ -231,12 +231,15 @@ impl FeatureShapes {
     }
 }
 
-/// Collects path commands, grouped by the region of the map they draw in.
+/// Collects path commands with one path per region of the map.
+///
+/// Shapes are not cut at the borders of the regions, so a path can reach into the neighboring
+/// regions.
 #[derive(Default)]
 struct RegionPaths(BTreeMap<(i32, i32), String>);
 
 impl RegionPaths {
-    /// Adds lines to the path of the region that the first one is in.
+    /// Adds lines to the path of the region with the center of the bounding box of the first one.
     ///
     /// The rings of a polygon have to stay together that way, since a hole only cuts out of the
     /// shapes of its own path.
@@ -373,7 +376,8 @@ impl Sun {
     /// Returns the rows of the night image from north to south, each from west to east.
     fn night_shade(&self) -> Vec<u8> {
         let (sin_declination, cos_declination) = self.0.latitude.to_radians().sin_cos();
-        // of the angle between the meridian of each column and the one of the sun
+        // the cosine of the hour angle of each column, the angle between its meridian and the one
+        // of the sun
         let cos_hour_angle: Vec<f64> = (0..NIGHT_IMAGE_WIDTH)
             .map(|column| {
                 let longitude = (column as f64 + 0.5) * 720.0 / NIGHT_IMAGE_WIDTH as f64 - 360.0;
@@ -386,7 +390,7 @@ impl Sun {
             let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / NIGHT_IMAGE_HEIGHT as f64;
             let (sin_latitude, cos_latitude) = latitude.to_radians().sin_cos();
             for cos_hour_angle in &cos_hour_angle {
-                // of the altitude of the sun above the horizon
+                // the sine of the altitude of the sun, which is negative below the horizon
                 let sin_altitude = sin_latitude * sin_declination
                     + cos_latitude * cos_declination * cos_hour_angle;
                 let depth = (-sin_altitude / NIGHT_SIN_DEPTH).clamp(0.0, 1.0);
