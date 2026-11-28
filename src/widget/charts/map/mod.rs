@@ -506,6 +506,46 @@ impl Cluster {
     }
 }
 
+/// Groups the connections by the clusters of their points, given the number of points.
+///
+/// Connections inside of a cluster or with a point that does not exist are left out.
+fn group_connections<'a>(
+    clusters: &[Cluster],
+    point_count: usize,
+    connections: &'a [MapConnection],
+) -> Vec<ConnectionGroup<'a>> {
+    let mut cluster_of_point = vec![None; point_count];
+    for (cluster_index, cluster) in clusters.iter().enumerate() {
+        for &point_index in &cluster.indices {
+            cluster_of_point[point_index] = Some(cluster_index);
+        }
+    }
+    let cluster_of_point = |index: usize| cluster_of_point.get(index).copied().flatten();
+
+    let mut groups: Vec<ConnectionGroup> = Vec::new();
+    for connection in connections {
+        let (Some(from), Some(to)) = (
+            cluster_of_point(connection.from),
+            cluster_of_point(connection.to),
+        ) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+
+        match groups.iter_mut().find(|g| g.from == from && g.to == to) {
+            Some(group) => group.connections.push(connection),
+            None => groups.push(ConnectionGroup {
+                from,
+                to,
+                connections: vec![connection],
+            }),
+        }
+    }
+    groups
+}
+
 pub struct MapComp<T: Clone + PartialEq> {
     // the view the user asked for
     target_view: ZoomInfo,
@@ -686,41 +726,6 @@ impl<T: MapPointData + 'static> MapComp<T> {
         }
     }
 
-    fn group_connections<'a>(&self, ctx: &'a Context<Self>) -> Vec<ConnectionGroup<'a>> {
-        let props = ctx.props();
-
-        let mut cluster_of_point = vec![None; props.points.len()];
-        for (cluster_index, cluster) in self.clusters.iter().enumerate() {
-            for &point_index in &cluster.indices {
-                cluster_of_point[point_index] = Some(cluster_index);
-            }
-        }
-        let cluster_of_point = |index: usize| cluster_of_point.get(index).copied().flatten();
-
-        let mut groups: Vec<ConnectionGroup> = Vec::new();
-        for connection in &props.connections {
-            let (Some(from), Some(to)) = (
-                cluster_of_point(connection.from),
-                cluster_of_point(connection.to),
-            ) else {
-                continue;
-            };
-            if from == to {
-                continue;
-            }
-
-            match groups.iter_mut().find(|g| g.from == from && g.to == to) {
-                Some(group) => group.connections.push(connection),
-                None => groups.push(ConnectionGroup {
-                    from,
-                    to,
-                    connections: vec![connection],
-                }),
-            }
-        }
-        groups
-    }
-
     /// Renders the connections, and the tooltip if one of them is hovered.
     fn render_connections(
         &self,
@@ -732,7 +737,8 @@ impl<T: MapPointData + 'static> MapComp<T> {
         let mut tooltip = None;
         let mut connections = Group::new();
 
-        let groups = self.group_connections(ctx);
+        let props = ctx.props();
+        let groups = group_connections(&self.clusters, props.points.len(), &props.connections);
         for group in &groups {
             let (from, to) = (&self.clusters[group.from], &self.clusters[group.to]);
             let has_opposite = groups
