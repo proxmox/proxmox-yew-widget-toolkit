@@ -6,8 +6,8 @@ use crate::prelude::*;
 use crate::props::{IntoOptionalInlineHtml, IntoStorageLocation, StorageLocation};
 use crate::state::Selection;
 use crate::widget::{
-    Column, MiniScroll, MiniScrollMode, SelectionView, SelectionViewRenderInfo, TabBar, TabBarItem,
-    TabBarStyle,
+    Container, MiniScroll, MiniScrollMode, SelectionView, SelectionViewRenderInfo, TabBar,
+    TabBarItem, TabBarStyle,
 };
 
 use pwt_macros::{builder, widget};
@@ -257,7 +257,8 @@ impl Component for PwtTabPanel {
             .force_render_all(props.force_render_all)
             .selection(self.selection.clone());
 
-        Column::new()
+        // the standard props replace all classes, pwt-panel makes it a flex column
+        Container::new()
             .with_std_props(props.as_std_props())
             .class("pwt-panel")
             .with_child(html! {<div {class}>{title}{bar}{tools}</div>})
