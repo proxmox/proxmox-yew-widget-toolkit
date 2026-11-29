@@ -9,7 +9,10 @@ use crate::{
     touch::prelude::{ContainerBuilder, WidgetBuilder},
     widget::{
         Container, Tooltip,
-        form::{ManagedField, ManagedFieldContext, ManagedFieldMaster, ManagedFieldState},
+        form::{
+            ManagedField, ManagedFieldContext, ManagedFieldMaster, ManagedFieldScopeExt,
+            ManagedFieldState,
+        },
     },
 };
 
@@ -71,6 +74,15 @@ impl ManagedField for DisplayFieldImpl {
         Self {
             state: ManagedFieldState::new(value, default),
         }
+    }
+
+    fn changed(&mut self, ctx: &ManagedFieldContext<Self>, old_props: &Self::Properties) -> bool {
+        let props = ctx.props();
+        if props.value != old_props.value {
+            ctx.link()
+                .force_value(props.value.as_ref().map(|v| v.to_string()), None);
+        }
+        true
     }
 
     fn view(&self, ctx: &super::ManagedFieldContext<Self>) -> yew::Html {
