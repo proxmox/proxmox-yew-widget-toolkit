@@ -66,6 +66,9 @@ pub enum Msg {
     ScrollRight,
 }
 
+/// How long an arrow has to be held down before the content scrolls continuously.
+const HOLD_DELAY_MS: u32 = 400;
+
 enum ScrollMode {
     None,
     Left,
@@ -105,6 +108,36 @@ impl PwtMiniScroll {
         }
     }
 
+    /// Scrolls by half the visible width at once, so that a click on an arrow moves the content,
+    /// and keeps scrolling smoothly while the arrow is held down past a short delay.
+    fn start_scroll(&mut self, ctx: &Context<Self>, mode: ScrollMode) {
+        let Some(el) = self.scroll_ref.cast::<web_sys::Element>() else {
+            return;
+        };
+        let width = el.get_bounding_client_rect().width();
+        let diff = self.content_width - width;
+        if diff <= 0.0 {
+            return;
+        }
+        let step = match mode {
+            ScrollMode::Left => -width / 2.0,
+            ScrollMode::Right => width / 2.0,
+            ScrollMode::None => return,
+        };
+        let left = (el.scroll_left() as f64 + step).clamp(0.0, diff);
+        el.set_scroll_left(left as i32);
+        self.pos = left / diff;
+        if self.pos <= 0.0 || self.pos >= 1.0 {
+            self.scroll_mode = ScrollMode::None;
+            return;
+        }
+        self.scroll_mode = mode;
+        let link = ctx.link().clone();
+        self.scroll_timeout = Some(Timeout::new(HOLD_DELAY_MS, move || {
+            link.send_message(Msg::Scroll);
+        }));
+    }
+
     fn set_scroll_timeout(&mut self, ctx: &Context<Self>) {
         if self.scroll_timeout.is_some() {
             return;
@@ -140,14 +173,12 @@ impl Component for PwtMiniScroll {
     fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
         match msg {
             Msg::ScrollLeft => {
-                self.scroll_mode = ScrollMode::Left;
-                self.set_scroll_timeout(ctx);
-                false
+                self.start_scroll(ctx, ScrollMode::Left);
+                true
             }
             Msg::ScrollRight => {
-                self.scroll_mode = ScrollMode::Right;
-                self.set_scroll_timeout(ctx);
-                false
+                self.start_scroll(ctx, ScrollMode::Right);
+                true
             }
             Msg::ScrollResize => {
                 // The scroll area gives up the arrows' width while they are shown, so it only adds
