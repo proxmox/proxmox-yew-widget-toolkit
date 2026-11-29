@@ -40,6 +40,10 @@ const GRATICULE_STEP: usize = 30;
 const NIGHT_IMAGE_WIDTH: usize = 360;
 const NIGHT_IMAGE_HEIGHT: usize = 90;
 
+// where the image that shades the night starts and how wide it is on the map
+const NIGHT_IMAGE_X: f64 = -WIDTH / 2.0;
+const NIGHT_IMAGE_SPAN: f64 = WIDTH * 2.0;
+
 // The sine of how far the sun is below the horizon when it is as dark as it gets on the map, in
 // between is twilight. 12 degrees are the end of the nautical twilight.
 const NIGHT_SIN_DEPTH: f64 = 0.2079;
@@ -380,14 +384,19 @@ impl Sun {
         // of the sun
         let cos_hour_angle: Vec<f64> = (0..NIGHT_IMAGE_WIDTH)
             .map(|column| {
-                let longitude = (column as f64 + 0.5) * 720.0 / NIGHT_IMAGE_WIDTH as f64 - 360.0;
+                let x = NIGHT_IMAGE_X
+                    + (column as f64 + 0.5) * (NIGHT_IMAGE_SPAN / NIGHT_IMAGE_WIDTH as f64);
+                let longitude = unproject(Coordinates { x, y: 0.0 }).longitude;
                 (longitude - self.0.longitude).to_radians().cos()
             })
             .collect();
 
         let mut shade = Vec::with_capacity(NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
         for row in 0..NIGHT_IMAGE_HEIGHT {
-            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / NIGHT_IMAGE_HEIGHT as f64;
+            // The image is stretched evenly over the map, so the latitude of a row is the one the
+            // projection has there.
+            let y = (row as f64 + 0.5) * (HEIGHT / NIGHT_IMAGE_HEIGHT as f64);
+            let latitude = unproject(Coordinates { x: 0.0, y }).latitude;
             let (sin_latitude, cos_latitude) = latitude.to_radians().sin_cos();
             for cos_hour_angle in &cos_hour_angle {
                 // the sine of the altitude of the sun, which is negative below the horizon
@@ -456,8 +465,8 @@ impl Component for WorldMapShapesComp {
                 <image
                     class="pwt-world-map-night"
                     href={night}
-                    x={(-WIDTH / 2.0).to_string()}
-                    width={(WIDTH * 2.0).to_string()}
+                    x={NIGHT_IMAGE_X.to_string()}
+                    width={NIGHT_IMAGE_SPAN.to_string()}
                     height={HEIGHT.to_string()}
                     preserveAspectRatio="none"
                 />
@@ -600,11 +609,22 @@ fn project(location: Location) -> Coordinates {
     }
 }
 
+// the location that is projected to the given coordinates
+fn unproject(coordinates: Coordinates) -> Location {
+    Location {
+        longitude: coordinates.x * (360.0 / WIDTH) - 180.0,
+        latitude: 90.0 - coordinates.y * (180.0 / HEIGHT),
+    }
+}
+
 #[cfg(test)]
 mod test {
     use geojson::{Geometry, Value};
 
-    use super::{FeatureShapes, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_WIDTH, Sun, graticule};
+    use super::{
+        FeatureShapes, HEIGHT, Location, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_SPAN, NIGHT_IMAGE_WIDTH,
+        NIGHT_IMAGE_X, Sun, graticule, project, unproject,
+    };
 
     // a square with the given corner and side length in degrees
     fn square(longitude: f64, latitude: f64, size: f64) -> Vec<Vec<f64>> {
@@ -656,6 +676,21 @@ mod test {
     }
 
     #[test]
+    fn test_unproject() {
+        let locations = [
+            (0.0, 0.0),
+            (16.37, 48.21),
+            (-122.42, 37.77),
+            (174.76, -36.85),
+        ];
+        for (longitude, latitude) in locations {
+            let location = unproject(project(Location::new(longitude, latitude)));
+            assert!((location.longitude - longitude).abs() < 1e-9, "{longitude}");
+            assert!((location.latitude - latitude).abs() < 1e-9, "{latitude}");
+        }
+    }
+
+    #[test]
     fn test_graticule() {
         let path = graticule();
         // the prime meridian and the equator
@@ -689,9 +724,11 @@ mod test {
         // noon at the prime meridian at the solstice
         let shade = Sun::at(1_782_043_200_000.0).night_shade();
         assert_eq!(shade.len(), NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
-        // the image starts at 360 degrees west and 90 degrees north, with two degrees per pixel
+        // the pixel of the image that is shown at the given location
         let at = |longitude: i32, latitude: i32| {
-            let (column, row) = ((longitude + 360) / 2, (90 - latitude) / 2);
+            let point = project(Location::new(longitude as f64, latitude as f64));
+            let column = (point.x - NIGHT_IMAGE_X) / NIGHT_IMAGE_SPAN * NIGHT_IMAGE_WIDTH as f64;
+            let row = point.y / HEIGHT * NIGHT_IMAGE_HEIGHT as f64;
             shade[row as usize * NIGHT_IMAGE_WIDTH + column as usize]
         };
 
