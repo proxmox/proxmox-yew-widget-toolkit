@@ -370,6 +370,7 @@ impl Component for PwtDialog {
                         event.pointer_id(),
                     ),
                 );
+                return true;
             }
             Msg::ResizeMove(point, event) => match self.resizer_state.get(&point) {
                 Some(DragState::Dragging(x, y, _, _, id)) if *id == event.pointer_id() => {
@@ -466,6 +467,7 @@ impl Component for PwtDialog {
                 Some(DragState::Dragging(_, _, _, _, id)) if *id == pointer_id => {
                     self.resizer_state.remove(&point);
                     ctx.link().send_message(Msg::ContentResize);
+                    return true;
                 }
                 _ => {}
             },
@@ -576,8 +578,14 @@ impl Component for PwtDialog {
 
         let resizable = props.resizable;
 
-        let is_dragging = !matches!(self.dragging_state, DragState::Idle);
-        let classes = classes!("pwt-dialog", is_dragging.then_some("pwt-user-select-none"));
+        let is_moving = !matches!(self.dragging_state, DragState::Idle);
+        // WebKit lets a press on a resize handle anchor a text selection, which the drag then extends
+        // over the content, as when moving the dialog
+        let is_resizing = !self.resizer_state.is_empty();
+        let classes = classes!(
+            "pwt-dialog",
+            (is_moving || is_resizing).then_some("pwt-user-select-none")
+        );
 
         //let style = props.styles.compile_style_attribute(None);
 
