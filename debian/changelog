@@ -1,3 +1,35 @@
+rust-pwt (0.8.25) trixie; urgency=medium
+
+  * menu: open a keyboard-navigable context menu at a position in the
+    viewport, for example on right click. It uses the normal menu background
+    and opens above the pointer if there is no room below. Refreshing the
+    page contents keeps the keyboard position in the open menu. It closes on
+    outside clicks and right clicks without taking focus back from dialogs
+    opened by an action.
+
+  * menu: run the actions of menu items, menu checkboxes and split buttons
+    right in the click or key press, so that an action opening a window, like
+    a guest in the Proxmox VE web interface, works in Firefox. Before, it
+    failed there and menus stopped working afterwards.
+
+  * form: display field: follow changes of its value, so that a value derived
+    from other fields, like a total, stays up to date.
+
+  * mini scroll: scroll by half the visible width on a click on an arrow, so
+    that hidden tabs of a tab bar can be reached without holding the button.
+
+  * dialog: keep WebKit based browsers from selecting the text of a dialog
+    while it is resized.
+
+  * data table: show a partial selection in the header checkbox with a minus,
+    the usual indeterminate state, instead of a plus, which reads as "expand".
+
+  * split pane: let a content-sized pane with a minimal size shrink down to
+    that size and scroll when the container is too small, instead of pushing
+    other panes out.
+
+ -- Proxmox Support Team <support@proxmox.com>  Sun, 29 Nov 2026 03:07:47 +0100
+
 rust-pwt (0.8.24) trixie; urgency=medium
 
   * map and world map, which need the matching styles of the widget toolkit
