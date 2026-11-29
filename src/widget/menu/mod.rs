@@ -29,6 +29,11 @@ pub use menu_checkbox::MenuCheckbox;
 #[doc(hidden)]
 pub use menu_checkbox::PwtMenuCheckbox;
 
+mod context_menu;
+pub use context_menu::ContextMenu;
+#[doc(hidden)]
+pub use context_menu::PwtContextMenu;
+
 mod menu_button;
 pub use menu_button::MenuButton;
 #[doc(hidden)]
@@ -844,7 +849,7 @@ fn dom_focus_submenu(item_id: &str) {
 
 /// Generates an artificial `keydown` event for the `Escape` key.
 ///
-/// This closes the menu if sent from inside a menubar or menubutton.
+/// This closes the menu if sent from inside a menubar, menu button, or context menu.
 pub fn dispatch_menu_close_event(event: impl AsRef<web_sys::Event>) {
     let target: web_sys::Element = event.target_unchecked_into();
 

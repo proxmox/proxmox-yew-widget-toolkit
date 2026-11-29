@@ -258,14 +258,13 @@ fn get_offset(element: &HtmlElement, point: Point, mut base: (f64, f64)) -> (f64
 }
 
 fn get_position(
-    base: &HtmlElement,
-    element: &HtmlElement,
+    base: &Rect,
+    element: &Rect,
     placement: &Placement,
     offset: (f64, f64),
 ) -> (f64, f64) {
-    let el_rect = base.get_bounding_client_rect();
-    let base_pos = get_offset(base, placement.base, (el_rect.x(), el_rect.y()));
-    let node_offset = get_offset(element, placement.element, (0.0, 0.0));
+    let base_pos = base.get_position(placement.base);
+    let node_offset = element.get_position(placement.element);
 
     let mut x = base_pos.0 - node_offset.0;
     let mut y = base_pos.1 - node_offset.1;
@@ -288,16 +287,20 @@ fn get_position(
 // Trys to return the rect where the element should be, moving along the axis of the grow direction
 // if possible. If the element is too wide/tall, it still could be taller than the constraint
 fn try_fit_rect(
-    base: &HtmlElement,
-    element: &HtmlElement,
+    base: &Rect,
+    element: &Rect,
     constraint: &Rect,
     placement: &Placement,
     offset: (f64, f64),
     has_fallback: bool,
 ) -> Rect {
     let (x, y) = get_position(base, element, placement, offset);
-    let (x_end, y_end) = get_offset(element, Point::BottomEnd, (x, y));
-    let mut rect = Rect { x, y, x_end, y_end };
+    let mut rect = Rect {
+        x,
+        y,
+        x_end: x + element.width(),
+        y_end: y + element.height(),
+    };
 
     let shift_y = |rect: &mut Rect| {
         if rect.y_end > constraint.y_end {
@@ -431,10 +434,51 @@ where
         .ok_or_else(|| js_sys::Error::new("element is not an HtmlElement"))?;
 
     let mut options = options.unwrap_or_default();
-
-    // if the base element is rtl, we have to reverse start & end positions
     options.map_rtl(element_direction_rtl(base.clone()).unwrap_or(false));
 
+    align_to_anchor(element, options, false, || {
+        let rect = base.get_bounding_client_rect();
+        Rect {
+            x: rect.left(),
+            y: rect.top(),
+            x_end: rect.right(),
+            y_end: rect.bottom(),
+        }
+    })
+}
+
+fn point_menu_options() -> AlignOptions {
+    AlignOptions::new(Point::TopStart, Point::TopStart, GrowDirection::StartEnd)
+        .offset(0.0, 1.0)
+        .viewport_padding(5.0)
+        .with_fallback_placement(Point::TopStart, Point::BottomStart, GrowDirection::StartEnd)
+}
+
+/// Align a menu below a viewport point or, if there is not enough space, above it.
+pub(crate) fn align_menu_to_point<N: IntoHtmlElement>(
+    element: N,
+    x: f64,
+    y: f64,
+) -> Result<(), Error> {
+    let element = element
+        .into_html_element()
+        .ok_or_else(|| js_sys::Error::new("element is not an HtmlElement"))?;
+    let mut options = point_menu_options();
+    options.map_rtl(element_direction_rtl(element.clone()).unwrap_or(false));
+    align_to_anchor(element, options, true, || Rect {
+        x,
+        y,
+        x_end: x,
+        y_end: y,
+    })
+}
+
+fn align_to_anchor(
+    element: HtmlElement,
+    options: AlignOptions,
+    fit_to_anchor_side: bool,
+    anchor_rect: impl FnOnce() -> Rect,
+) -> Result<(), Error> {
     let window = web_sys::window().unwrap();
     let window_rect = Rect {
         x: options.viewport_padding,
@@ -448,55 +492,55 @@ where
     let style = element.style();
     style.set_property("position", "fixed")?;
     style.set_property("inset", "0px auto auto 0px")?;
-    if element.scroll_height() as f64 > window_rect.height()
-        || element.scroll_width() as f64 > window_rect.width()
-    {
-        style.set_property("overflow", "auto")?;
-    } else {
-        style.remove_property("overflow")?;
-    }
     let padding = 2.0 * options.viewport_padding;
-
-    if style.get_property_value("max-height")? == "" {
+    let base = anchor_rect();
+    if fit_to_anchor_side {
+        // An oversized menu scrolls on the roomier side instead of covering the pointer.
+        let max_height = point_menu_max_height(base.y, &window_rect, options.offset.1);
+        style.set_property("max-height", &format!("{max_height}px"))?;
+    } else if style.get_property_value("max-height")?.is_empty() {
         style.set_property("max-height", &format!("calc(100dvh - {padding}px)"))?;
     }
 
+    let is_popover = element.has_attribute("popover");
+    let needs_scroll = if fit_to_anchor_side && let Some(menu) = element.first_element_child() {
+        // Measure the menu, not the wrapper's scroll extent: a fixed submenu extending beyond
+        // the wrapper is not a reason to turn the wrapper into a scroll container.
+        menu.get_bounding_client_rect().height().round() > f64::from(element.client_height())
+            || f64::from(menu.scroll_width()) > window_rect.width()
+    } else {
+        f64::from(element.scroll_height()) > window_rect.height()
+            || f64::from(element.scroll_width()) > window_rect.width()
+            || (is_popover
+                && (element.scroll_height() > element.client_height()
+                    || element.scroll_width() > element.client_width()))
+    };
+    if needs_scroll {
+        style.set_property("overflow", "auto")?;
+    } else if is_popover {
+        // The UA's default overflow: auto would clip fixed submenus inside our transform.
+        style.set_property("overflow", "visible")?;
+    } else {
+        style.remove_property("overflow")?;
+    }
     style.set_property("max-width", &format!("calc(100dvw - {padding}px)"))?;
-
     if options.align_width {
-        let width = base.get_bounding_client_rect().width();
-        style.set_property("min-width", &format!("{}px", width))?;
+        style.set_property("min-width", &format!("{}px", base.width()))?;
     }
 
-    let num_placements = options.placements.len();
-    // try first placement
-    let mut rect = try_fit_rect(
-        &base,
-        &element,
-        &window_rect,
-        &options.placements[0],
-        options.offset,
-        num_placements > 1,
-    );
+    let size = element.get_bounding_client_rect();
+    let element_rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        x_end: size.width(),
+        y_end: size.height(),
+    };
 
-    // try fallback placements if the first one does not fit
-    if num_placements > 1 && !fits(&rect, &window_rect, &options.placements[0].direction) {
-        for (idx, placement) in options.placements.iter().enumerate().skip(1) {
-            let new_rect = try_fit_rect(
-                &base,
-                &element,
-                &window_rect,
-                placement,
-                options.offset,
-                idx + 1 < num_placements,
-            );
-
-            if fits(&new_rect, &window_rect, &placement.direction) {
-                rect = new_rect;
-                break;
-            }
-        }
-    }
+    let mut rect = if fit_to_anchor_side {
+        fit_point_menu(&base, &element_rect, &window_rect, &options)
+    } else {
+        fit_placement(&base, &element_rect, &window_rect, &options)
+    };
 
     // since the node has 'position: fixed', we must correct the position for nodes which have a
     // transformed parent, see https://developer.mozilla.org/en-US/docs/Web/CSS/position
@@ -511,6 +555,64 @@ where
     set_position_style(&style, element, (rect.x, rect.y))?;
 
     Ok(())
+}
+
+fn point_menu_max_height(y: f64, viewport: &Rect, gap: f64) -> f64 {
+    (y - viewport.y - gap)
+        .max(viewport.y_end - y - gap)
+        .min(viewport.height())
+        .max(0.0)
+}
+
+fn fit_point_menu(base: &Rect, element: &Rect, viewport: &Rect, options: &AlignOptions) -> Rect {
+    let gap = options.offset.1;
+    let below = viewport.y_end - base.y - gap;
+    let above = base.y - viewport.y - gap;
+    let open_below = element.height() <= below || below >= above;
+    let placement = &options.placements[usize::from(!open_below)];
+    // Slide horizontally, but never shift toward the pointer to fit a rounded-up CSS max-height.
+    let mut rect = try_fit_rect(base, element, viewport, placement, options.offset, true);
+    let shift = if open_below {
+        (viewport.y - rect.y).max(0.0)
+    } else {
+        (viewport.y_end - rect.y_end).min(0.0)
+    };
+    rect.shift(0.0, shift);
+    rect
+}
+
+fn fit_placement(base: &Rect, element: &Rect, viewport: &Rect, options: &AlignOptions) -> Rect {
+    let num_placements = options.placements.len();
+    // try first placement
+    let mut rect = try_fit_rect(
+        base,
+        element,
+        viewport,
+        &options.placements[0],
+        options.offset,
+        num_placements > 1,
+    );
+
+    // try fallback placements if the first one does not fit
+    if num_placements > 1 && !fits(&rect, viewport, &options.placements[0].direction) {
+        for (idx, placement) in options.placements.iter().enumerate().skip(1) {
+            let new_rect = try_fit_rect(
+                base,
+                element,
+                viewport,
+                placement,
+                options.offset,
+                idx + 1 < num_placements,
+            );
+
+            if fits(&new_rect, viewport, &placement.direction) {
+                rect = new_rect;
+                break;
+            }
+        }
+    }
+
+    rect
 }
 
 /// Aligns the `point` of `element` to the given x/y coordinates.
@@ -629,5 +731,64 @@ impl AutoFloatingPlacement {
             self.element.clone(),
             Some(self.options.clone()),
         )
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn place(x: f64, y: f64, height: f64, rounding: f64, rtl: bool) -> Rect {
+        let viewport = Rect {
+            x: 5.0,
+            y: 5.0,
+            x_end: 795.0,
+            y_end: 595.0,
+        };
+        let mut options = point_menu_options();
+        options.map_rtl(rtl);
+        let anchor = Rect {
+            x,
+            y,
+            x_end: x,
+            y_end: y,
+        };
+        let menu = Rect {
+            x: 0.0,
+            y: 0.0,
+            x_end: 150.0,
+            y_end: height.min(point_menu_max_height(y, &viewport, options.offset.1)) + rounding,
+        };
+        fit_point_menu(&anchor, &menu, &viewport, &options)
+    }
+
+    #[test]
+    fn fit_menu_at_viewport_point() {
+        for (x, y, height, expected) in [
+            (50.0, 50.0, 200.0, (50.0, 51.0)),
+            (799.0, 50.0, 200.0, (645.0, 51.0)),
+            (799.0, 550.0, 200.0, (645.0, 349.0)),
+            (799.0, 599.0, 200.0, (645.0, 395.0)),
+            (0.0, 0.0, 200.0, (5.0, 5.0)),
+            (50.0, 500.0, 550.0, (50.0, 5.0)),
+            (50.0, 150.0, 550.0, (50.0, 151.0)),
+        ] {
+            let placed = place(x, y, height, 0.0, false);
+            assert_eq!((placed.x, placed.y), expected);
+            assert!(placed.y_end < y || placed.y > y);
+        }
+    }
+
+    #[test]
+    fn rounded_menu_height_keeps_pointer_gap() {
+        assert_eq!(place(50.0, 150.0, 550.0, 0.25, false).y, 151.0);
+        assert_eq!(place(50.0, 500.0, 550.0, 0.25, false).y_end, 499.0);
+    }
+
+    #[test]
+    fn rtl_menu_extends_left_unless_at_viewport_edge() {
+        assert_eq!(place(400.0, 50.0, 200.0, 0.0, true).x_end, 400.0);
+        assert_eq!(place(400.0, 550.0, 200.0, 0.0, true).x_end, 400.0);
+        assert_eq!(place(30.0, 50.0, 200.0, 0.0, true).x, 5.0);
     }
 }
