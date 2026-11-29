@@ -96,6 +96,9 @@ impl Pane {
     }
 
     /// Builder style method to set the initial pane size in pixels.
+    ///
+    /// Without a size, the pane is as large as its content. In a container too small for it, it
+    /// only shrinks if it has a minimal size, and then down to that size.
     pub fn size(mut self, size: impl IntoPropValue<Option<usize>>) -> Self {
         self.set_size(size);
         self
@@ -371,6 +374,8 @@ impl PwtSplitPane {
 
         let mut flex = Some(match child.size {
             Some(size) => size.to_css_flex(handle_size_sum),
+            // with a minimal size, it may give way in a container too small for it
+            None if child.min_size.is_some() => String::from("0 1 auto"),
             None => String::from("0 0 auto"),
         });
 
