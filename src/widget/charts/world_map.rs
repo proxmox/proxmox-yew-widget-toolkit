@@ -25,7 +25,6 @@ const WIDTH: f64 = 3600.0; // use 10 units per longitude
 // of it (most of Europe) stretch east-west and those toward the equator compress. Lower the
 // ratio to move the true latitude poleward.
 const WIDTH_RATIO: f64 = 1.65;
-const HEIGHT: f64 = WIDTH / WIDTH_RATIO;
 
 // The side length of the regions that the shapes of the map are split into. A browser skips the
 // paths outside of the area it has to draw, which is much cheaper than clipping one huge path.
@@ -70,8 +69,18 @@ impl Location {
 
 impl From<Location> for Coordinates {
     fn from(value: Location) -> Self {
-        project(value)
+        Projection::default().project(value)
     }
+}
+
+/// How a [WorldMap] draws the surface of the earth on a flat map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Projection {
+    /// Longitude and latitude in even steps, with the map 1.65 times as wide as high. Shapes are
+    /// true at about 34 degrees north and south, closer to the equator they are too narrow and
+    /// further away too wide.
+    #[default]
+    Equirectangular,
 }
 
 /// Holds a location and arbitrary data that implements [MapPointData]
@@ -110,6 +119,11 @@ pub struct WorldMap<T: MapPointData + 'static> {
     #[builder]
     /// A list of connections to draw between the points of the map. Forwarded to the inner [Map].
     connections: Vec<MapConnection>,
+
+    #[prop_or_default]
+    #[builder]
+    /// How the map draws the surface of the earth.
+    projection: Projection,
 
     #[prop_or(30.0)]
     #[builder]
@@ -214,10 +228,10 @@ struct FeatureShapes {
 }
 
 impl FeatureShapes {
-    fn new(kind: Option<&str>, geometry: &Geometry) -> Self {
+    fn new(projection: Projection, kind: Option<&str>, geometry: &Geometry) -> Self {
         let mut areas = RegionPaths::default();
         let mut lines = RegionPaths::default();
-        add_geometry(geometry, &mut areas, &mut lines);
+        add_geometry(projection, geometry, &mut areas, &mut lines);
         Self {
             kind: kind.map(|kind| kind.to_owned().into()),
             areas: areas.into_paths(),
@@ -225,9 +239,9 @@ impl FeatureShapes {
         }
     }
 
-    fn from_feature(feature: &Feature) -> Option<Self> {
+    fn from_feature(projection: Projection, feature: &Feature) -> Option<Self> {
         let kind = feature.property("kind").and_then(|kind| kind.as_str());
-        Some(Self::new(kind, feature.geometry.as_ref()?))
+        Some(Self::new(projection, kind, feature.geometry.as_ref()?))
     }
 }
 
@@ -243,13 +257,13 @@ impl RegionPaths {
     ///
     /// The rings of a polygon have to stay together that way, since a hole only cuts out of the
     /// shapes of its own path.
-    fn add(&mut self, lines: &[Vec<Vec<f64>>], close: bool) {
+    fn add(&mut self, projection: Projection, lines: &[Vec<Vec<f64>>], close: bool) {
         let lines: Vec<Vec<Coordinates>> = lines
             .iter()
             .map(|line| {
                 line.iter()
                     .filter(|position| position.len() >= 2)
-                    .map(|position| project(Location::new(position[0], position[1])))
+                    .map(|position| projection.project(Location::new(position[0], position[1])))
                     .collect()
             })
             .collect();
@@ -292,49 +306,63 @@ impl RegionPaths {
     }
 }
 
-fn add_geometry(geometry: &Geometry, areas: &mut RegionPaths, lines: &mut RegionPaths) {
+fn add_geometry(
+    projection: Projection,
+    geometry: &Geometry,
+    areas: &mut RegionPaths,
+    lines: &mut RegionPaths,
+) {
     match &geometry.value {
-        geojson::Value::Polygon(rings) => areas.add(rings, true),
+        geojson::Value::Polygon(rings) => areas.add(projection, rings, true),
         geojson::Value::MultiPolygon(polygons) => {
             for rings in polygons {
-                areas.add(rings, true);
+                areas.add(projection, rings, true);
             }
         }
-        geojson::Value::LineString(line) => lines.add(std::slice::from_ref(line), false),
+        geojson::Value::LineString(line) => {
+            lines.add(projection, std::slice::from_ref(line), false)
+        }
         geojson::Value::MultiLineString(multi_line) => {
             for line in multi_line {
-                lines.add(std::slice::from_ref(line), false);
+                lines.add(projection, std::slice::from_ref(line), false);
             }
         }
         geojson::Value::GeometryCollection(geometries) => {
             for geometry in geometries {
-                add_geometry(geometry, areas, lines);
+                add_geometry(projection, geometry, areas, lines);
             }
         }
         geojson::Value::Point(_) | geojson::Value::MultiPoint(_) => {}
     }
 }
 
-fn calculate_shapes(geojson: &GeoJson) -> Vec<FeatureShapes> {
+fn calculate_shapes(geojson: &GeoJson, projection: Projection) -> Vec<FeatureShapes> {
     match geojson {
-        GeoJson::Geometry(geometry) => vec![FeatureShapes::new(None, geometry)],
-        GeoJson::Feature(feature) => FeatureShapes::from_feature(feature).into_iter().collect(),
+        GeoJson::Geometry(geometry) => vec![FeatureShapes::new(projection, None, geometry)],
+        GeoJson::Feature(feature) => FeatureShapes::from_feature(projection, feature)
+            .into_iter()
+            .collect(),
         GeoJson::FeatureCollection(collection) => collection
             .into_iter()
-            .filter_map(FeatureShapes::from_feature)
+            .filter_map(|feature| FeatureShapes::from_feature(projection, feature))
             .collect(),
     }
 }
 
 /// The path commands for the lines of constant latitude and longitude.
-fn graticule() -> String {
+fn graticule(projection: Projection) -> String {
+    let height = projection.height();
     let mut path = String::new();
     for longitude in (GRATICULE_STEP..360).step_by(GRATICULE_STEP) {
-        let x = project(Location::new(longitude as f64 - 180.0, 0.0)).x;
-        let _ = write!(path, "M{x:.2},0V{HEIGHT:.2}");
+        let x = projection
+            .project(Location::new(longitude as f64 - 180.0, 0.0))
+            .x;
+        let _ = write!(path, "M{x:.2},0V{height:.2}");
     }
     for colatitude in (GRATICULE_STEP..180).step_by(GRATICULE_STEP) {
-        let y = project(Location::new(0.0, 90.0 - colatitude as f64)).y;
+        let y = projection
+            .project(Location::new(0.0, 90.0 - colatitude as f64))
+            .y;
         let _ = write!(path, "M0,{y:.2}H{WIDTH:.2}");
     }
     path
@@ -374,7 +402,7 @@ impl Sun {
     /// How dark it is everywhere on the world, from 0 for daylight to 255 for the night.
     ///
     /// Returns the rows of the night image from north to south, each from west to east.
-    fn night_shade(&self) -> Vec<u8> {
+    fn night_shade(&self, projection: Projection) -> Vec<u8> {
         let (sin_declination, cos_declination) = self.0.latitude.to_radians().sin_cos();
         // the cosine of the hour angle of each column, the angle between its meridian and the one
         // of the sun
@@ -382,7 +410,7 @@ impl Sun {
             .map(|column| {
                 let x = NIGHT_IMAGE_X
                     + (column as f64 + 0.5) * (NIGHT_IMAGE_SPAN / NIGHT_IMAGE_WIDTH as f64);
-                let longitude = unproject(Coordinates { x, y: 0.0 }).longitude;
+                let longitude = projection.unproject(Coordinates { x, y: 0.0 }).longitude;
                 (longitude - self.0.longitude).to_radians().cos()
             })
             .collect();
@@ -391,8 +419,8 @@ impl Sun {
         for row in 0..NIGHT_IMAGE_HEIGHT {
             // The image is stretched evenly over the map, so the latitude of a row is the one the
             // projection has there.
-            let y = (row as f64 + 0.5) * (HEIGHT / NIGHT_IMAGE_HEIGHT as f64);
-            let latitude = unproject(Coordinates { x: 0.0, y }).latitude;
+            let y = (row as f64 + 0.5) * (projection.height() / NIGHT_IMAGE_HEIGHT as f64);
+            let latitude = projection.unproject(Coordinates { x: 0.0, y }).latitude;
             let (sin_latitude, cos_latitude) = latitude.to_radians().sin_cos();
             for cos_hour_angle in &cos_hour_angle {
                 // the sine of the altitude of the sun, which is negative below the horizon
@@ -408,8 +436,9 @@ impl Sun {
     }
 
     /// Renders the shade of the night as black image and returns it as data URL.
-    fn night_image(&self) -> AttrValue {
-        alpha_image_data_url(NIGHT_IMAGE_WIDTH, NIGHT_IMAGE_HEIGHT, &self.night_shade()).into()
+    fn night_image(&self, projection: Projection) -> AttrValue {
+        let shade = self.night_shade(projection);
+        alpha_image_data_url(NIGHT_IMAGE_WIDTH, NIGHT_IMAGE_HEIGHT, &shade).into()
     }
 }
 
@@ -423,6 +452,7 @@ struct WorldMapShapes {
     #[derivative(PartialEq(compare_with = "Rc::ptr_eq"))]
     shapes: Rc<Vec<FeatureShapes>>,
     night: Option<AttrValue>,
+    projection: Projection,
 }
 
 struct WorldMapShapesComp;
@@ -463,14 +493,18 @@ impl Component for WorldMapShapesComp {
                     href={night}
                     x={NIGHT_IMAGE_X.to_string()}
                     width={NIGHT_IMAGE_SPAN.to_string()}
-                    height={HEIGHT.to_string()}
+                    height={props.projection.height().to_string()}
                     preserveAspectRatio="none"
                 />
             }
         });
 
         Group::new()
-            .with_child(Path::new().class("pwt-world-map-graticule").d(graticule()))
+            .with_child(
+                Path::new()
+                    .class("pwt-world-map-graticule")
+                    .d(graticule(props.projection)),
+            )
             .children(features)
             .with_optional_child(night)
             .into()
@@ -500,7 +534,7 @@ impl<T: MapPointData + 'static> WorldMapComp<T> {
 
     fn update_night(&mut self, ctx: &Context<Self>) {
         self.night = if self.show_night(ctx) {
-            let image = Sun::at(js_sys::Date::now()).night_image();
+            let image = Sun::at(js_sys::Date::now()).night_image(ctx.props().projection);
             let timer = match self.night.take() {
                 Some((_, timer)) => timer,
                 None => {
@@ -523,7 +557,10 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
 
     fn create(ctx: &Context<Self>) -> Self {
         let mut this = Self {
-            shapes: Rc::new(calculate_shapes(&ctx.props().map_data)),
+            shapes: Rc::new(calculate_shapes(
+                &ctx.props().map_data,
+                ctx.props().projection,
+            )),
             show_night: None,
             night: None,
             _phantom_data: PhantomData::<T>,
@@ -564,7 +601,11 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
         )
         .tip(night_label);
 
-        let mut map = Map::new(WorldMapShapes { shapes, night });
+        let mut map = Map::new(WorldMapShapes {
+            shapes,
+            night,
+            projection: props.projection,
+        });
         if let Some(status) = &props.status {
             map.set_status(status.clone());
         }
@@ -575,15 +616,17 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
             .tools(vec![night_button.into()])
             .show_labels(props.show_labels)
             .width(WIDTH)
-            .height(HEIGHT)
+            .height(props.projection.height())
             .max_zoom_level(props.max_zoom_level)
             .info_point_radius(props.info_point_radius)
             .points(
                 props
                     .points
                     .iter()
-                    .cloned()
-                    .map(MapPoint::from)
+                    .map(|point| {
+                        let coordinates = props.projection.project(point.location);
+                        MapPoint::new(coordinates, point.data.clone())
+                    })
                     .collect::<Vec<_>>(),
             )
             .connections(props.connections.clone())
@@ -592,31 +635,49 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         let props = ctx.props();
-        if !Rc::ptr_eq(&props.map_data, &old_props.map_data) {
-            self.shapes = Rc::new(calculate_shapes(&props.map_data));
+        let projection_changed = props.projection != old_props.projection;
+        if !Rc::ptr_eq(&props.map_data, &old_props.map_data) || projection_changed {
+            self.shapes = Rc::new(calculate_shapes(&props.map_data, props.projection));
         }
         if props.show_night != old_props.show_night || props.state_id != old_props.state_id {
             self.load_show_night(ctx);
+            self.update_night(ctx);
+        } else if projection_changed {
+            // the rows of the image are placed with the projection
             self.update_night(ctx);
         }
         true
     }
 }
 
-// equirectangular projection, but with a separate scale per axis (longitude uses WIDTH/360,
-// latitude uses HEIGHT/180) so the result looks closer to common maps instead of a flat 2:1 ratio
-fn project(location: Location) -> Coordinates {
-    Coordinates {
-        x: (location.longitude + 180.0) * (WIDTH / 360.0),
-        y: (90.0 - location.latitude) * (HEIGHT / 180.0),
+impl Projection {
+    /// The height of the map, which is always `WIDTH` wide.
+    fn height(self) -> f64 {
+        match self {
+            Projection::Equirectangular => WIDTH / WIDTH_RATIO,
+        }
     }
-}
 
-// the location that is projected to the given coordinates
-fn unproject(coordinates: Coordinates) -> Location {
-    Location {
-        longitude: coordinates.x * (360.0 / WIDTH) - 180.0,
-        latitude: 90.0 - coordinates.y * (180.0 / HEIGHT),
+    /// Where the map shows the given location. Longitude is the same for every projection.
+    fn project(self, location: Location) -> Coordinates {
+        let y = match self {
+            Projection::Equirectangular => (90.0 - location.latitude) * (self.height() / 180.0),
+        };
+        Coordinates {
+            x: (location.longitude + 180.0) * (WIDTH / 360.0),
+            y,
+        }
+    }
+
+    /// The location that the map shows at the given coordinates.
+    fn unproject(self, coordinates: Coordinates) -> Location {
+        let latitude = match self {
+            Projection::Equirectangular => 90.0 - coordinates.y * (180.0 / self.height()),
+        };
+        Location {
+            longitude: coordinates.x * (360.0 / WIDTH) - 180.0,
+            latitude,
+        }
     }
 }
 
@@ -625,8 +686,8 @@ mod test {
     use geojson::{Geometry, Value};
 
     use super::{
-        FeatureShapes, HEIGHT, Location, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_SPAN, NIGHT_IMAGE_WIDTH,
-        NIGHT_IMAGE_X, Sun, graticule, project, unproject,
+        FeatureShapes, Location, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_SPAN, NIGHT_IMAGE_WIDTH,
+        NIGHT_IMAGE_X, Projection, Sun, graticule,
     };
 
     // a square with the given corner and side length in degrees
@@ -641,7 +702,7 @@ mod test {
     }
 
     fn shapes(value: Value) -> (Vec<String>, Vec<String>) {
-        let shapes = FeatureShapes::new(None, &Geometry::new(value));
+        let shapes = FeatureShapes::new(Projection::default(), None, &Geometry::new(value));
         let strings = |paths: &[yew::AttrValue]| -> Vec<String> {
             paths.iter().map(|path| path.to_string()).collect()
         };
@@ -686,8 +747,10 @@ mod test {
             (-122.42, 37.77),
             (174.76, -36.85),
         ];
+        let projection = Projection::Equirectangular;
         for (longitude, latitude) in locations {
-            let location = unproject(project(Location::new(longitude, latitude)));
+            let location =
+                projection.unproject(projection.project(Location::new(longitude, latitude)));
             assert!((location.longitude - longitude).abs() < 1e-9, "{longitude}");
             assert!((location.latitude - latitude).abs() < 1e-9, "{latitude}");
         }
@@ -695,7 +758,7 @@ mod test {
 
     #[test]
     fn test_graticule() {
-        let path = graticule();
+        let path = graticule(Projection::Equirectangular);
         // the prime meridian and the equator
         assert!(path.contains("M1800.00,0V2181.82"), "{path}");
         assert!(path.contains("M0,1090.91H3600.00"), "{path}");
@@ -725,13 +788,14 @@ mod test {
     #[test]
     fn test_night_shade() {
         // noon at the prime meridian at the solstice
-        let shade = Sun::at(1_782_043_200_000.0).night_shade();
+        let projection = Projection::Equirectangular;
+        let shade = Sun::at(1_782_043_200_000.0).night_shade(projection);
         assert_eq!(shade.len(), NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
         // the pixel of the image that is shown at the given location
         let at = |longitude: i32, latitude: i32| {
-            let point = project(Location::new(longitude as f64, latitude as f64));
+            let point = projection.project(Location::new(longitude as f64, latitude as f64));
             let column = (point.x - NIGHT_IMAGE_X) / NIGHT_IMAGE_SPAN * NIGHT_IMAGE_WIDTH as f64;
-            let row = point.y / HEIGHT * NIGHT_IMAGE_HEIGHT as f64;
+            let row = point.y / projection.height() * NIGHT_IMAGE_HEIGHT as f64;
             shade[row as usize * NIGHT_IMAGE_WIDTH + column as usize]
         };
 

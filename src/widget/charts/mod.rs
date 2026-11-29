@@ -12,4 +12,4 @@ mod pie;
 pub use pie::{LegendPosition, PieChart};
 
 mod world_map;
-pub use world_map::{Location, WorldMap, WorldPoint};
+pub use world_map::{Location, Projection, WorldMap, WorldPoint};
