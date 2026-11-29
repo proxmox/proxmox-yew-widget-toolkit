@@ -273,9 +273,24 @@ pub struct PwtMenu {
     collapsed: bool,
     focus_tracker: FocusTracker,
     has_focus: bool,
+    check_focus_after_render: bool,
     move_timeout: Option<Timeout>, // for Next/Prev
     active_submenu: Option<usize>,
     submenu_timer: Option<Timeout>,
+}
+
+fn move_cursor(
+    cursor: Option<usize>,
+    len: usize,
+    previous: bool,
+    focus: impl FnMut(usize) -> bool,
+) -> bool {
+    let cursor = cursor.filter(|&i| i < len);
+    if previous {
+        (0..cursor.unwrap_or(len)).rev().any(focus)
+    } else {
+        (cursor.map_or(0, |i| i + 1)..len).any(focus)
+    }
 }
 
 impl PwtMenu {
@@ -334,21 +349,21 @@ impl PwtMenu {
     }
 
     fn activate_first_item(&mut self, ctx: &Context<Self>) {
-        let props = ctx.props();
-
-        if !props.autofocus {
-            return;
+        if ctx.props().autofocus && !self.inside_submenu {
+            self.focus_first_or_menu(ctx);
         }
+    }
 
-        if self.inside_submenu {
-            return;
-        }
-
-        for i in 0..props.children.len() {
-            //log::info!("INIT {} {} {}", self.unique_id, props.autofocus, self.inside_submenu);
-            if self.set_cursor(i, true) {
-                ctx.link().send_message(Msg::Redraw);
-                break;
+    fn focus_first_or_menu(&mut self, ctx: &Context<Self>) {
+        if (0..ctx.props().children.len()).any(|i| self.set_cursor(i, true)) {
+            ctx.link().send_message(Msg::Redraw);
+        } else {
+            self.cursor = None;
+            if !ctx.props().menubar
+                && let Some(menu) = self.inner_ref.cast::<web_sys::HtmlElement>()
+            {
+                // Keep focus inside the popup even if a live update removes every focusable entry.
+                let _ = menu.focus();
             }
         }
     }
@@ -429,6 +444,7 @@ impl Component for PwtMenu {
             collapsed: true,
             focus_tracker,
             has_focus: false,
+            check_focus_after_render: false,
             move_timeout: None,
             active_submenu: None,
             submenu_timer: None,
@@ -478,31 +494,6 @@ impl Component for PwtMenu {
                 }));
                 false
             }
-            Msg::DelayedNext => {
-                let mut cursor = match self.cursor {
-                    Some(cursor) => cursor + 1,
-                    None => 0,
-                };
-
-                loop {
-                    if cursor >= props.children.len() {
-                        return false;
-                    }
-                    match props.children[cursor] {
-                        MenuEntry::Separator => {}
-                        _ => {
-                            if self.set_cursor(cursor, true) {
-                                break;
-                            }
-                        }
-                    }
-                    cursor += 1;
-                }
-                self.show_submenu = true;
-                self.collapsed = false;
-                self.inside_submenu = false;
-                true
-            }
             Msg::Previous => {
                 let link = ctx.link().clone();
                 self.move_timeout = Some(Timeout::new(1, move || {
@@ -510,37 +501,12 @@ impl Component for PwtMenu {
                 }));
                 false
             }
-            Msg::DelayedPrevious => {
-                let mut cursor = match self.cursor {
-                    Some(cursor) => {
-                        if cursor == 0 {
-                            return false;
-                        } else {
-                            cursor - 1
-                        }
-                    }
-                    None => {
-                        if props.children.is_empty() {
-                            return false;
-                        } else {
-                            props.children.len() - 1
-                        }
-                    }
-                };
-
-                loop {
-                    match props.children[cursor] {
-                        MenuEntry::Separator => {}
-                        _ => {
-                            if self.set_cursor(cursor, true) {
-                                break;
-                            }
-                        }
-                    }
-                    if cursor == 0 {
-                        return false;
-                    }
-                    cursor -= 1;
+            Msg::DelayedNext | Msg::DelayedPrevious => {
+                let previous = matches!(msg, Msg::DelayedPrevious);
+                if !move_cursor(self.cursor, props.children.len(), previous, |i| {
+                    !matches!(props.children[i], MenuEntry::Separator) && self.set_cursor(i, true)
+                }) {
+                    return false;
                 }
                 self.show_submenu = true;
                 self.collapsed = false;
@@ -630,6 +596,9 @@ impl Component for PwtMenu {
                 true
             }
             Msg::SetActiveSubmenu(index) => {
+                if index >= props.children.len() {
+                    return false;
+                }
                 self.active_submenu = Some(index);
                 self.show_submenu = true;
                 true
@@ -643,6 +612,7 @@ impl Component for PwtMenu {
         let focus_on_over = !props.menubar || self.has_focus;
 
         let menu = Container::from_tag("ul")
+            .attribute("tabindex", (!props.menubar).then_some("-1"))
             .attribute("role", if props.menubar { "menubar" } else { "menu" })
             .attribute("id", self.unique_id.clone())
             .class(if props.menubar {
@@ -774,6 +744,23 @@ impl Component for PwtMenu {
 
     fn changed(&mut self, ctx: &Context<Self>, old_props: &Self::Properties) -> bool {
         let props = ctx.props();
+        if props.children != old_props.children {
+            self.submenu_timer = None;
+            let selectable =
+                |&i: &usize| !matches!(props.children.get(i), None | Some(MenuEntry::Separator));
+            self.cursor = self.cursor.filter(selectable);
+            self.active_submenu = self.active_submenu.filter(selectable);
+            self.inside_submenu &= self.active_submenu.is_some_and(
+                |i| matches!(&props.children[i], MenuEntry::MenuItem(item) if item.has_menu()),
+            );
+            // Replacing a focused item's DOM node can drop focus on the document body.
+            self.check_focus_after_render =
+                gloo_utils::document().active_element().is_some_and(|el| {
+                    self.inner_ref
+                        .get()
+                        .is_some_and(|menu| menu.contains(Some(&el)))
+                });
+        }
         if props.autofocus != old_props.autofocus {
             //log::info!("FOCUSCANGE {}", self.unique_id);
             if props.autofocus && !self.inside_submenu {
@@ -790,6 +777,21 @@ impl Component for PwtMenu {
     }
 
     fn rendered(&mut self, ctx: &Context<Self>, first_render: bool) {
+        if std::mem::take(&mut self.check_focus_after_render) {
+            let doc = gloo_utils::document();
+            let active = doc.active_element();
+            if active.as_ref().is_none_or(|el| {
+                doc.body().as_deref() == Some(el)
+                    || self.inner_ref.cast::<web_sys::Element>().as_ref() == Some(el)
+            }) {
+                self.inside_submenu = false;
+                if self.cursor.is_some_and(|i| self.set_cursor(i, true)) {
+                    ctx.link().send_message(Msg::Redraw);
+                } else {
+                    self.focus_first_or_menu(ctx);
+                }
+            }
+        }
         if first_render {
             let props = ctx.props();
             if props.menubar {
@@ -856,4 +858,30 @@ pub fn dispatch_menu_close_event(event: impl AsRef<web_sys::Event>) {
         web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &options).unwrap();
 
     let _ = target.dispatch_event(&event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_cursor;
+
+    #[test]
+    fn delayed_navigation_after_shrink() {
+        for previous in [false, true] {
+            assert!(!move_cursor(Some(4), 0, previous, |_| unreachable!()));
+            let mut visited = Vec::new();
+            assert!(move_cursor(Some(4), 3, previous, |i| {
+                visited.push(i);
+                i == 1
+            }));
+            assert_eq!(visited, [if previous { 2 } else { 0 }, 1]);
+        }
+    }
+
+    #[test]
+    fn delayed_navigation_stops_at_menu_edges() {
+        assert!(!move_cursor(Some(0), 3, true, |_| unreachable!()));
+        assert!(!move_cursor(Some(2), 3, false, |_| unreachable!()));
+        assert!(move_cursor(Some(1), 3, true, |i| i == 0));
+        assert!(move_cursor(Some(1), 3, false, |i| i == 2));
+    }
 }
