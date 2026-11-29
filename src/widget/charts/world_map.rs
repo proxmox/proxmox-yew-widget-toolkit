@@ -26,6 +26,17 @@ const WIDTH: f64 = 3600.0; // use 10 units per longitude
 // ratio to move the true latitude poleward.
 const WIDTH_RATIO: f64 = 1.65;
 
+// how many units the radius of the earth has, so that the equator is as long as the map is wide
+const EARTH_RADIUS: f64 = WIDTH / std::f64::consts::TAU;
+
+// The coefficients of the polynomial of the Patterson projection, as PROJ has them, and how far
+// it puts the poles from the equator in radii of the earth.
+const PATTERSON_K1: f64 = 1.0148;
+const PATTERSON_K2: f64 = 0.23185;
+const PATTERSON_K3: f64 = -0.14499;
+const PATTERSON_K4: f64 = 0.02406;
+const PATTERSON_POLE: f64 = 1.790_857_183_253_272_3;
+
 // The side length of the regions that the shapes of the map are split into. A browser skips the
 // paths outside of the area it has to draw, which is much cheaper than clipping one huge path.
 const REGION_SIZE: f64 = WIDTH / 12.0;
@@ -67,6 +78,7 @@ impl Location {
     }
 }
 
+/// Projects the location as a [WorldMap] with the default [Projection] does.
 impl From<Location> for Coordinates {
     fn from(value: Location) -> Self {
         Projection::default().project(value)
@@ -81,12 +93,17 @@ pub enum Projection {
     /// further away too wide.
     #[default]
     Equirectangular,
+    /// The cylindrical projection by Tom Patterson, Bojan Šavrič and Bernhard Jenny, made for
+    /// maps of the whole world. Shapes are true at the equator and get wider away from it, by
+    /// 13% at 45 degrees and 45% at 60 degrees. Areas grow toward the poles, but much less
+    /// than in the Mercator projection. The map is 1.75 times as wide as high.
+    Patterson,
 }
 
 /// Holds a location and arbitrary data that implements [MapPointData]
 ///
 /// Can be converted into a [MapPoint] (its location will be projected to
-/// a coordinate system useful for [WorldMap])
+/// a coordinate system useful for [WorldMap] with the default [Projection])
 #[derive(Clone, PartialEq)]
 pub struct WorldPoint<T: MapPointData> {
     pub location: Location,
@@ -655,6 +672,7 @@ impl Projection {
     fn height(self) -> f64 {
         match self {
             Projection::Equirectangular => WIDTH / WIDTH_RATIO,
+            Projection::Patterson => 2.0 * PATTERSON_POLE * EARTH_RADIUS,
         }
     }
 
@@ -662,6 +680,9 @@ impl Projection {
     fn project(self, location: Location) -> Coordinates {
         let y = match self {
             Projection::Equirectangular => (90.0 - location.latitude) * (self.height() / 180.0),
+            Projection::Patterson => {
+                (PATTERSON_POLE - patterson_y(location.latitude)) * EARTH_RADIUS
+            }
         };
         Coordinates {
             x: (location.longitude + 180.0) * (WIDTH / 360.0),
@@ -673,6 +694,9 @@ impl Projection {
     fn unproject(self, coordinates: Coordinates) -> Location {
         let latitude = match self {
             Projection::Equirectangular => 90.0 - coordinates.y * (180.0 / self.height()),
+            Projection::Patterson => {
+                patterson_latitude(PATTERSON_POLE - coordinates.y / EARTH_RADIUS)
+            }
         };
         Location {
             longitude: coordinates.x * (360.0 / WIDTH) - 180.0,
@@ -681,14 +705,48 @@ impl Projection {
     }
 }
 
+// how far the Patterson projection puts a latitude from the equator, in radii of the earth
+fn patterson_y(latitude: f64) -> f64 {
+    let phi = latitude.to_radians();
+    let phi2 = phi * phi;
+    phi * (PATTERSON_K1
+        + phi2 * phi2 * (PATTERSON_K2 + phi2 * (PATTERSON_K3 + PATTERSON_K4 * phi2)))
+}
+
+// The latitude that the Patterson projection puts at the given distance from the equator. The
+// polynomial has no inverse of its own, so this finds it with Newton's method like PROJ does,
+// which takes a few steps as the polynomial grows steadily.
+fn patterson_latitude(y: f64) -> f64 {
+    let y = y.clamp(-PATTERSON_POLE, PATTERSON_POLE);
+    let mut phi = y;
+    for _ in 0..100 {
+        let phi2 = phi * phi;
+        let phi4 = phi2 * phi2;
+        let value = phi
+            * (PATTERSON_K1 + phi4 * (PATTERSON_K2 + PATTERSON_K3 * phi2 + PATTERSON_K4 * phi4))
+            - y;
+        let slope = PATTERSON_K1
+            + phi4 * (5.0 * PATTERSON_K2 + 7.0 * PATTERSON_K3 * phi2 + 9.0 * PATTERSON_K4 * phi4);
+        let step = value / slope;
+        phi -= step;
+        if step.abs() < 1e-12 {
+            break;
+        }
+    }
+    phi.to_degrees().clamp(-90.0, 90.0)
+}
+
 #[cfg(test)]
 mod test {
     use geojson::{Geometry, Value};
 
     use super::{
-        FeatureShapes, Location, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_SPAN, NIGHT_IMAGE_WIDTH,
-        NIGHT_IMAGE_X, Projection, Sun, graticule,
+        EARTH_RADIUS, FeatureShapes, Location, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_SPAN,
+        NIGHT_IMAGE_WIDTH, NIGHT_IMAGE_X, PATTERSON_POLE, Projection, Sun, WIDTH, graticule,
+        patterson_y,
     };
+
+    const PROJECTIONS: [Projection; 2] = [Projection::Equirectangular, Projection::Patterson];
 
     // a square with the given corner and side length in degrees
     fn square(longitude: f64, latitude: f64, size: f64) -> Vec<Vec<f64>> {
@@ -746,24 +804,83 @@ mod test {
             (16.37, 48.21),
             (-122.42, 37.77),
             (174.76, -36.85),
+            (18.96, 69.65),
+            (-180.0, 90.0),
+            (180.0, -90.0),
         ];
-        let projection = Projection::Equirectangular;
-        for (longitude, latitude) in locations {
-            let location =
-                projection.unproject(projection.project(Location::new(longitude, latitude)));
-            assert!((location.longitude - longitude).abs() < 1e-9, "{longitude}");
-            assert!((location.latitude - latitude).abs() < 1e-9, "{latitude}");
+        for projection in PROJECTIONS {
+            for (longitude, latitude) in locations {
+                let location =
+                    projection.unproject(projection.project(Location::new(longitude, latitude)));
+                let message = format!("{projection:?} {longitude} {latitude}");
+                assert!((location.longitude - longitude).abs() < 1e-9, "{message}");
+                assert!((location.latitude - latitude).abs() < 1e-9, "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_patterson() {
+        let projection = Projection::Patterson;
+        let equator = projection.height() / 2.0;
+
+        // how far PROJ puts these latitudes from the equator, in radii of the earth
+        let distances = [
+            (30.0, 0.538_979),
+            (48.21, 0.913_454),
+            (59.33, 1.174_703),
+            (69.65, 1.419_785),
+            (84.0, 1.700_208),
+            (-60.0, -1.190_878),
+        ];
+        for (latitude, distance) in distances {
+            let y = projection.project(Location::new(0.0, latitude)).y;
+            let got = (equator - y) / EARTH_RADIUS;
+            assert!((got - distance).abs() < 1e-6, "{latitude}: {got}");
+        }
+        assert!((patterson_y(90.0) - PATTERSON_POLE).abs() < 1e-12);
+
+        // the poles are the edges of the map
+        let north_west = projection.project(Location::new(-180.0, 90.0));
+        assert!(north_west.x.abs() < 1e-9 && north_west.y.abs() < 1e-9);
+        let south_east = projection.project(Location::new(180.0, -90.0));
+        assert!((south_east.x - WIDTH).abs() < 1e-9);
+        assert!((south_east.y - projection.height()).abs() < 1e-9);
+        assert!((WIDTH / projection.height() - 1.754).abs() < 1e-3);
+
+        // How long a small step north is on the map, compared to the same distance east. Shapes
+        // are almost true at the equator and 13% too wide at 45 degrees.
+        for (latitude, expected) in [(0.0, 1.0148), (45.0, 0.8832)] {
+            let start = projection.project(Location::new(0.0, latitude));
+            let north = projection.project(Location::new(0.0, latitude + 0.001));
+            let east_step = 0.001 / f64::cos(latitude.to_radians());
+            let east = projection.project(Location::new(east_step, latitude));
+            let ratio = (start.y - north.y) / (east.x - start.x);
+            assert!((ratio - expected).abs() < 1e-3, "{latitude}: {ratio}");
         }
     }
 
     #[test]
     fn test_graticule() {
-        let path = graticule(Projection::Equirectangular);
-        // the prime meridian and the equator
-        assert!(path.contains("M1800.00,0V2181.82"), "{path}");
-        assert!(path.contains("M0,1090.91H3600.00"), "{path}");
-        // 11 meridians and 5 parallels, the edges of the map have none
-        assert_eq!(path.matches('M').count(), 16);
+        let cases = [
+            (
+                Projection::Equirectangular,
+                "M1800.00,0V2181.82",
+                "M0,1090.91H3600.00",
+            ),
+            (
+                Projection::Patterson,
+                "M1800.00,0V2052.17",
+                "M0,1026.09H3600.00",
+            ),
+        ];
+        for (projection, prime_meridian, equator) in cases {
+            let path = graticule(projection);
+            assert!(path.contains(prime_meridian), "{path}");
+            assert!(path.contains(equator), "{path}");
+            // 11 meridians and 5 parallels, the edges of the map have none
+            assert_eq!(path.matches('M').count(), 16);
+        }
     }
 
     #[test]
@@ -787,28 +904,30 @@ mod test {
 
     #[test]
     fn test_night_shade() {
-        // noon at the prime meridian at the solstice
-        let projection = Projection::Equirectangular;
-        let shade = Sun::at(1_782_043_200_000.0).night_shade(projection);
-        assert_eq!(shade.len(), NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
-        // the pixel of the image that is shown at the given location
-        let at = |longitude: i32, latitude: i32| {
-            let point = projection.project(Location::new(longitude as f64, latitude as f64));
-            let column = (point.x - NIGHT_IMAGE_X) / NIGHT_IMAGE_SPAN * NIGHT_IMAGE_WIDTH as f64;
-            let row = point.y / projection.height() * NIGHT_IMAGE_HEIGHT as f64;
-            shade[row as usize * NIGHT_IMAGE_WIDTH + column as usize]
-        };
+        for projection in PROJECTIONS {
+            // noon at the prime meridian at the solstice
+            let shade = Sun::at(1_782_043_200_000.0).night_shade(projection);
+            assert_eq!(shade.len(), NIGHT_IMAGE_WIDTH * NIGHT_IMAGE_HEIGHT);
+            // the pixel of the image that is shown at the given location
+            let at = |longitude: i32, latitude: i32| {
+                let point = projection.project(Location::new(longitude as f64, latitude as f64));
+                let column =
+                    (point.x - NIGHT_IMAGE_X) / NIGHT_IMAGE_SPAN * NIGHT_IMAGE_WIDTH as f64;
+                let row = point.y / projection.height() * NIGHT_IMAGE_HEIGHT as f64;
+                shade[row as usize * NIGHT_IMAGE_WIDTH + column as usize]
+            };
 
-        // day where the sun is, and at the north pole all around
-        assert_eq!(at(0, 23), 0);
-        assert_eq!(at(179, 89), 0);
-        // night on the other side, and at the south pole all around
-        assert_eq!(at(-180, -23), 255);
-        assert_eq!(at(0, -89), 255);
-        // twilight where the sun just went down
-        let twilight = at(95, 0);
-        assert!(twilight > 0 && twilight < 255, "{twilight}");
-        // the same once around the world
-        assert_eq!(at(95 - 360, 0), twilight);
+            // day where the sun is, and at the north pole all around
+            assert_eq!(at(0, 23), 0, "{projection:?}");
+            assert_eq!(at(179, 89), 0, "{projection:?}");
+            // night on the other side, and at the south pole all around
+            assert_eq!(at(-180, -23), 255, "{projection:?}");
+            assert_eq!(at(0, -89), 255, "{projection:?}");
+            // twilight where the sun just went down
+            let twilight = at(95, 0);
+            assert!(twilight > 0 && twilight < 255, "{projection:?} {twilight}");
+            // the same once around the world
+            assert_eq!(at(95 - 360, 0), twilight, "{projection:?}");
+        }
     }
 }
