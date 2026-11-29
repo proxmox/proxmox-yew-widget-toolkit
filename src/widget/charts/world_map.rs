@@ -330,11 +330,11 @@ fn calculate_shapes(geojson: &GeoJson) -> Vec<FeatureShapes> {
 fn graticule() -> String {
     let mut path = String::new();
     for longitude in (GRATICULE_STEP..360).step_by(GRATICULE_STEP) {
-        let x = longitude as f64 * (WIDTH / 360.0);
+        let x = project(Location::new(longitude as f64 - 180.0, 0.0)).x;
         let _ = write!(path, "M{x:.2},0V{HEIGHT:.2}");
     }
-    for latitude in (GRATICULE_STEP..180).step_by(GRATICULE_STEP) {
-        let y = latitude as f64 * (HEIGHT / 180.0);
+    for colatitude in (GRATICULE_STEP..180).step_by(GRATICULE_STEP) {
+        let y = project(Location::new(0.0, 90.0 - colatitude as f64)).y;
         let _ = write!(path, "M0,{y:.2}H{WIDTH:.2}");
     }
     path
@@ -604,7 +604,7 @@ fn project(location: Location) -> Coordinates {
 mod test {
     use geojson::{Geometry, Value};
 
-    use super::{FeatureShapes, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_WIDTH, Sun};
+    use super::{FeatureShapes, NIGHT_IMAGE_HEIGHT, NIGHT_IMAGE_WIDTH, Sun, graticule};
 
     // a square with the given corner and side length in degrees
     fn square(longitude: f64, latitude: f64, size: f64) -> Vec<Vec<f64>> {
@@ -653,6 +653,16 @@ mod test {
         assert!(areas.is_empty());
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], europe_path);
+    }
+
+    #[test]
+    fn test_graticule() {
+        let path = graticule();
+        // the prime meridian and the equator
+        assert!(path.contains("M1800.00,0V2181.82"), "{path}");
+        assert!(path.contains("M0,1090.91H3600.00"), "{path}");
+        // 11 meridians and 5 parallels, the edges of the map have none
+        assert_eq!(path.matches('M').count(), 16);
     }
 
     #[test]
