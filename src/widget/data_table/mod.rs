@@ -158,7 +158,7 @@ pub fn render_selection_header<T>(args: &mut DataTableHeaderRenderArgs<T>) -> Ht
         "fa-fw",
         match status {
             RowSelectionStatus::Nothing => "fa-square-o",
-            RowSelectionStatus::Some => "fa-plus-square-o",
+            RowSelectionStatus::Some => "fa-minus-square-o",
             RowSelectionStatus::All => "fa-check-square-o",
         },
     );
