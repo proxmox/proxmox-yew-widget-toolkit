@@ -172,17 +172,6 @@ impl ManagedField for MenuCheckboxField {
                     on_value
                 };
 
-                let mut event = MenuEvent::new();
-                event.checked = checked;
-
-                if let Some(on_click) = &props.on_click {
-                    on_click.emit(event.clone());
-                    if !event.get_keep_open() {
-                        if let Some(menu_controller) = &props.menu_controller {
-                            menu_controller.collapse();
-                        }
-                    }
-                }
                 ctx.link().update_value(new_value);
 
                 true
@@ -229,13 +218,33 @@ impl ManagedField for MenuCheckboxField {
         );
         let icon = html! {<i role="none" class={icon_class}/>};
 
-        let onclick = ctx.link().callback(|_| Msg::Toggle);
-        let onkeydown = Callback::from({
+        // Report the click in the DOM event handler, like menu items, so that the action does not
+        // run in a later update, within which Firefox fails on a `window.open`.
+        let toggle = Callback::from({
             let link = ctx.link().clone();
-            move |event: KeyboardEvent| {
-                if crate::dom::event_key(&event) == " " {
-                    link.send_message(Msg::Toggle);
+            let on_click = props.on_click.clone();
+            let menu_controller = props.menu_controller.clone();
+            move |()| {
+                if disabled {
+                    return;
                 }
+                if let Some(on_click) = &on_click {
+                    let mut event = MenuEvent::new();
+                    event.checked = checked;
+                    on_click.emit(event.clone());
+                    if !event.get_keep_open() {
+                        if let Some(menu_controller) = &menu_controller {
+                            menu_controller.collapse();
+                        }
+                    }
+                }
+                link.send_message(Msg::Toggle);
+            }
+        });
+        let onclick = toggle.reform(|_: MouseEvent| ());
+        let onkeydown = Callback::from(move |event: KeyboardEvent| {
+            if crate::dom::event_key(&event) == " " {
+                toggle.emit(());
             }
         });
 

@@ -101,7 +101,6 @@ impl SplitButton {
 }
 
 pub enum Msg {
-    Activate(MouseEvent),
     ShowMenu,
     CloseMenu,
     FocusChange(bool),
@@ -217,13 +216,6 @@ impl Component for PwtSplitButton {
                 }
                 true
             }
-            Msg::Activate(event) => {
-                yew::Component::update(self, ctx, Msg::CloseMenu);
-                if let Some(on_activate) = &props.on_activate {
-                    on_activate.emit(event);
-                }
-                true
-            }
         }
     }
 
@@ -259,7 +251,18 @@ impl Component for PwtSplitButton {
             .disabled(props.disabled)
             .tabindex(props.tabindex)
             .icon_class(props.icon_class.clone())
-            .on_activate(ctx.link().callback(Msg::Activate));
+            .on_activate({
+                let link = ctx.link().clone();
+                let on_activate = props.on_activate.clone();
+                // Activate in the DOM event handler, like menu items, so that the action does not
+                // run in a later update, within which Firefox fails on a `window.open`.
+                move |event: MouseEvent| {
+                    link.send_message(Msg::CloseMenu);
+                    if let Some(on_activate) = &on_activate {
+                        on_activate.emit(event);
+                    }
+                }
+            });
 
         button.std_props = props.std_props.clone();
         button.listeners = props.listeners.clone();

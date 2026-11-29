@@ -111,8 +111,22 @@ impl MenuItem {
     }
 }
 
-pub enum Msg {
-    Select,
+/// Emit the select event and close the menu unless the callback keeps it open.
+///
+/// This runs in the DOM event handler, not in a later component update, as Yew runs updates in a
+/// microtask and Firefox runs pending microtasks within `window.open`, re-entering that task queue.
+fn select(on_select: Option<&Callback<MenuEvent>>, menu_controller: Option<&MenuController>) {
+    if let Some(on_select) = on_select {
+        let event = MenuEvent::new();
+        on_select.emit(event.clone());
+        if event.get_keep_open() {
+            return;
+        }
+    }
+    // Always close menus without on_select callback
+    if let Some(menu_controller) = menu_controller {
+        menu_controller.collapse();
+    }
 }
 
 #[doc(hidden)]
@@ -123,7 +137,7 @@ pub struct PwtMenuItem {
 }
 
 impl Component for PwtMenuItem {
-    type Message = Msg;
+    type Message = ();
     type Properties = MenuItem;
 
     fn create(ctx: &Context<Self>) -> Self {
@@ -141,30 +155,6 @@ impl Component for PwtMenuItem {
             content_ref,
             submenu_ref,
             popper,
-        }
-    }
-
-    fn update(&mut self, ctx: &Context<Self>, msg: Self::Message) -> bool {
-        let props = ctx.props();
-
-        match msg {
-            Msg::Select => {
-                if let Some(on_select) = &props.on_select {
-                    let event = MenuEvent::new();
-                    on_select.emit(event.clone());
-                    if !event.get_keep_open() {
-                        if let Some(menu_controller) = &props.menu_controller {
-                            menu_controller.collapse();
-                        }
-                    }
-                } else {
-                    // Always close menus without on_select callback
-                    if let Some(menu_controller) = &props.menu_controller {
-                        menu_controller.collapse();
-                    }
-                }
-                false
-            }
         }
     }
 
@@ -240,23 +230,25 @@ impl Component for PwtMenuItem {
             .with_optional_child(arrow)
             .with_optional_child(submenu)
             .onkeydown((!disabled).then_some({
-                let link = ctx.link().clone();
+                let on_select = props.on_select.clone();
+                let menu_controller = props.menu_controller.clone();
                 move |event: KeyboardEvent| match crate::dom::event_key(&event).as_str() {
                     "Enter" | " " => {
                         if !has_submenu {
                             event.stop_propagation();
                             event.prevent_default();
-                            link.send_message(Msg::Select)
+                            select(on_select.as_ref(), menu_controller.as_ref());
                         }
                     }
                     _ => {}
                 }
             }))
             .onclick((!disabled).then_some({
-                let link = ctx.link().clone();
+                let on_select = props.on_select.clone();
+                let menu_controller = props.menu_controller.clone();
                 move |_| {
                     if !has_submenu {
-                        link.send_message(Msg::Select)
+                        select(on_select.as_ref(), menu_controller.as_ref());
                     };
                 }
             }))
