@@ -104,7 +104,7 @@ impl<T: MapPointData> From<WorldPoint<T>> for MapPoint<T> {
 pub struct WorldMap<T: MapPointData + 'static> {
     #[prop_or_default]
     /// A list of points to highlight on the map.
-    points: Vec<MapPoint<T>>,
+    points: Vec<WorldPoint<T>>,
 
     #[prop_or_default]
     #[builder]
@@ -177,16 +177,12 @@ impl<T: MapPointData> WorldMap<T> {
         self.status = Some(status.into());
     }
 
-    /// Set the points of the map. Converts the List into a list of [MapPoint].
+    /// Set the points of the map.
     pub fn set_points(&mut self, points: impl Into<Vec<WorldPoint<T>>>) {
-        self.points = points
-            .into()
-            .into_iter()
-            .map(|point| point.into())
-            .collect();
+        self.points = points.into();
     }
 
-    /// Builder style method to set the points of the map. Converts the List into a list of [MapPoint].
+    /// Builder style method to set the points of the map.
     pub fn points(mut self, points: impl Into<Vec<WorldPoint<T>>>) -> Self {
         self.set_points(points);
         self
@@ -582,7 +578,14 @@ impl<T: MapPointData + 'static> yew::Component for WorldMapComp<T> {
             .height(HEIGHT)
             .max_zoom_level(props.max_zoom_level)
             .info_point_radius(props.info_point_radius)
-            .points(props.points.clone())
+            .points(
+                props
+                    .points
+                    .iter()
+                    .cloned()
+                    .map(MapPoint::from)
+                    .collect::<Vec<_>>(),
+            )
             .connections(props.connections.clone())
             .into()
     }
