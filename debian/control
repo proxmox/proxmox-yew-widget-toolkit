@@ -151,7 +151,7 @@ Provides:
  librust-pwt-0+default-dev (= ${binary:Version}),
  librust-pwt-0.8-dev (= ${binary:Version}),
  librust-pwt-0.8+default-dev (= ${binary:Version}),
- librust-pwt-0.8.25-dev (= ${binary:Version}),
- librust-pwt-0.8.25+default-dev (= ${binary:Version})
+ librust-pwt-0.8.26-dev (= ${binary:Version}),
+ librust-pwt-0.8.26+default-dev (= ${binary:Version})
 Description: Widgets for yew - Rust source code
  Source code for Debianized Rust crate "pwt"

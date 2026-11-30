@@ -1,3 +1,18 @@
+rust-pwt (0.8.26) trixie; urgency=medium
+
+  * form: number: check the configured minimum and maximum of integer fields
+    before the limits of the integer type, so that every value above the
+    maximum reports that maximum. For example, a field limited to 64 said
+    "number too large (n > 255)" for values from 256 on.
+
+  * charts: world map: make the projection a property and add the Patterson
+    projection as an option. It keeps shapes true at the equator and much
+    closer to true in the north than the current projection, without making
+    Greenland as big as Africa like Mercator. The current projection stays
+    the default.
+
+ -- Proxmox Support Team <support@proxmox.com>  Mon, 30 Nov 2026 16:41:04 +0100
+
 rust-pwt (0.8.25) trixie; urgency=medium
 
   * menu: open a keyboard-navigable context menu at a position in the
