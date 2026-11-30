@@ -519,21 +519,24 @@ impl Component for PwtDropdown {
             })
             .onclick(onclick);
 
-        for (trigger, right) in &props.trigger {
-            if !right {
-                let outer_class = "pwt-flex-fill-first-child pwt-d-flex pwt-align-self-center";
-                select.add_child(html! {<div class={outer_class}>{trigger}</div>});
-            }
-        }
-
-        select.add_child(input);
+        // Always create the same children, so that adding a trigger (e.g. the clear trigger of a
+        // selector) does not replace the input element, which would lose the focus.
+        let mut left_triggers = Container::new().style("display", "contents");
+        let mut right_triggers = Container::new().style("display", "contents");
 
         for (trigger, right) in &props.trigger {
+            let outer_class = "pwt-flex-fill-first-child pwt-d-flex pwt-align-self-center";
+            let trigger = html! {<div class={outer_class}>{trigger}</div>};
             if *right {
-                let outer_class = "pwt-flex-fill-first-child pwt-d-flex pwt-align-self-center";
-                select.add_child(html! {<div class={outer_class}>{trigger}</div>});
+                right_triggers.add_child(trigger);
+            } else {
+                left_triggers.add_child(trigger);
             }
         }
+
+        select.add_child(left_triggers);
+        select.add_child(input);
+        select.add_child(right_triggers);
 
         select
             .add_child(html! {<i onclick={trigger_onclick} tabindex="-1" class={trigger_cls}></i>});
