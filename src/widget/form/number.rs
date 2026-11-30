@@ -1,5 +1,6 @@
 use std::fmt::{Debug, Display};
 use std::marker::PhantomData;
+use std::num::IntErrorKind;
 
 use anyhow::Error;
 
@@ -33,6 +34,36 @@ pub trait NumberTypeInfo:
     Into<Value> + PartialEq + PartialOrd + Display + Default + Debug + Copy + Clone + Sized + 'static
 {
     fn value_to_number(value: &Value) -> Result<Self, Error>;
+
+    /// Parse `value` and validate explicit `min`/`max` bounds before native type limits.
+    fn validate_in_range(
+        value: &Value,
+        min: Option<Self>,
+        max: Option<Self>,
+    ) -> Result<Self, Error> {
+        let number = match Self::value_to_number(value) {
+            Ok(number) => number,
+            Err(err) => return Err(Error::msg(tr!("Input invalid: {}", err.to_string()))),
+        };
+        if let Some(min) = min {
+            if number < min {
+                return Err(Error::msg(tr!(
+                    "value must be greater than or equal to '{0}'",
+                    min
+                )));
+            }
+        }
+        if let Some(max) = max {
+            if number > max {
+                return Err(Error::msg(tr!(
+                    "value must be less than or equal to '{0}'",
+                    max
+                )));
+            }
+        }
+        Ok(number)
+    }
+
     fn number_to_value(&self) -> Value;
 
     fn format(&self) -> String;
@@ -79,6 +110,112 @@ impl NumberTypeInfo for f64 {
     fn is_decimal() -> bool {
         true
     }
+}
+
+// Parse via i128 so explicit min/max bounds are reported before narrow integer type bounds.
+fn validate_int_in_range(
+    value: &Value,
+    min: Option<i128>,
+    max: Option<i128>,
+    type_min: i128,
+    type_max: i128,
+    signed: bool,
+) -> Result<i128, Error> {
+    let invalid_int_err = || {
+        let msg = if signed {
+            tr!("cannot represent number as signed integer")
+        } else {
+            tr!("cannot represent number as unsigned integer")
+        };
+        Error::msg(tr!("Input invalid: {}", msg))
+    };
+    let too_small_err = || {
+        Error::msg(tr!(
+            "Input invalid: {}",
+            tr!("number too small (n < {})", type_min)
+        ))
+    };
+    let too_large_err = || {
+        Error::msg(tr!(
+            "Input invalid: {}",
+            tr!("number too large (n > {})", type_max)
+        ))
+    };
+
+    let n = match value {
+        Value::Number(n) => match n
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| n.as_u64().map(i128::from))
+        {
+            Some(n) => n,
+            None => return Err(invalid_int_err()),
+        },
+        Value::String(s) => match s.parse::<i128>() {
+            Ok(n) => n,
+            Err(err) => match err.kind() {
+                IntErrorKind::PosOverflow => {
+                    if let Some(max) = max {
+                        return Err(Error::msg(tr!(
+                            "value must be less than or equal to '{0}'",
+                            max
+                        )));
+                    }
+                    return Err(too_large_err());
+                }
+                IntErrorKind::NegOverflow => {
+                    if let Some(min) = min {
+                        return Err(Error::msg(tr!(
+                            "value must be greater than or equal to '{0}'",
+                            min
+                        )));
+                    }
+                    return Err(if signed {
+                        too_small_err()
+                    } else {
+                        invalid_int_err()
+                    });
+                }
+                _ => return Err(invalid_int_err()),
+            },
+        },
+        _ => {
+            return Err(Error::msg(tr!(
+                "Input invalid: {}",
+                tr!("got wrong data type")
+            )));
+        }
+    };
+
+    if let Some(min) = min {
+        if n < min {
+            return Err(Error::msg(tr!(
+                "value must be greater than or equal to '{0}'",
+                min
+            )));
+        }
+    }
+    if let Some(max) = max {
+        if n > max {
+            return Err(Error::msg(tr!(
+                "value must be less than or equal to '{0}'",
+                max
+            )));
+        }
+    }
+
+    if n > type_max {
+        return Err(too_large_err());
+    }
+    if n < type_min {
+        return Err(if signed {
+            too_small_err()
+        } else {
+            invalid_int_err()
+        });
+    }
+
+    Ok(n)
 }
 
 // Note: Error message from rust parse() are not gettext translated, so try to do all
@@ -130,6 +267,21 @@ macro_rules! signed_number_impl {
                     }
                     _ => return Err(Error::msg(tr!("got wrong data type"))),
                 }
+            }
+            fn validate_in_range(
+                value: &Value,
+                min: Option<Self>,
+                max: Option<Self>,
+            ) -> Result<Self, Error> {
+                validate_int_in_range(
+                    value,
+                    min.map(|v| v as i128),
+                    max.map(|v| v as i128),
+                    <$T>::MIN as i128,
+                    <$T>::MAX as i128,
+                    true,
+                )
+                .map(|n| n as $T)
             }
             fn number_to_value(&self) -> Value {
                 (*self).into()
@@ -209,6 +361,21 @@ macro_rules! unsigned_number_impl {
                     }
                     _ => return Err(Error::msg(tr!("got wrong data type"))),
                 }
+            }
+            fn validate_in_range(
+                value: &Value,
+                min: Option<Self>,
+                max: Option<Self>,
+            ) -> Result<Self, Error> {
+                validate_int_in_range(
+                    value,
+                    min.map(|v| v as i128),
+                    max.map(|v| v as i128),
+                    <$T>::MIN as i128,
+                    <$T>::MAX as i128,
+                    false,
+                )
+                .map(|n| n as $T)
             }
             fn number_to_value(&self) -> Value {
                 (*self).into()
@@ -467,27 +634,7 @@ impl<T: NumberTypeInfo> ManagedField for NumberField<T> {
             }
         }
 
-        let number = match T::value_to_number(value) {
-            Ok(number) => number,
-            Err(err) => return Err(Error::msg(tr!("Input invalid: {}", err.to_string()))),
-        };
-
-        if let Some(min) = props.min {
-            if number < min {
-                return Err(Error::msg(tr!(
-                    "value must be greater than or equal to '{0}'",
-                    min
-                )));
-            }
-        }
-        if let Some(max) = props.max {
-            if number > max {
-                return Err(Error::msg(tr!(
-                    "value must be less than or equal to '{0}'",
-                    max
-                )));
-            }
-        }
+        let number = T::validate_in_range(value, props.min, props.max)?;
 
         if let Some(validate) = &props.validate {
             validate.apply(&number)?;
@@ -760,5 +907,125 @@ impl<T: NumberTypeInfo> ManagedField for NumberField<T> {
             }
             self.focus_input = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn validate<T: NumberTypeInfo>(
+        min: Option<T>,
+        max: Option<T>,
+        value: Value,
+    ) -> Result<Value, String> {
+        let closure = ValidateClosure {
+            required: false,
+            min,
+            max,
+            validate: None,
+        };
+        NumberField::<T>::validator(&closure, &value).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn u8_explicit_bounds_take_precedence_over_type_bounds() {
+        let min = Some(1u8);
+        let max = Some(64u8);
+
+        assert_eq!(validate(min, max, json!("1")), Ok(json!(1u8)));
+        assert_eq!(validate(min, max, json!("64")), Ok(json!(64u8)));
+
+        for input in [
+            json!("65"),
+            json!("255"),
+            json!("256"),
+            json!("99999999999999999999999999999999999999999"),
+            json!(256),
+        ] {
+            assert_eq!(
+                validate(min, max, input),
+                Err("value must be less than or equal to '64'".to_string())
+            );
+        }
+
+        for input in [
+            json!("0"),
+            json!("-1"),
+            json!("-99999999999999999999999999999999999999999"),
+            json!(-1),
+        ] {
+            assert_eq!(
+                validate(min, max, input),
+                Err("value must be greater than or equal to '1'".to_string())
+            );
+        }
+
+        assert_eq!(
+            validate(min, max, json!("abc")),
+            Err("Input invalid: cannot represent number as unsigned integer".to_string())
+        );
+        assert_eq!(
+            validate(min, max, json!("1.5")),
+            Err("Input invalid: cannot represent number as unsigned integer".to_string())
+        );
+    }
+
+    #[test]
+    fn u8_without_explicit_bounds_reports_type_bounds() {
+        assert_eq!(
+            validate::<u8>(None, None, json!("-1")),
+            Err("Input invalid: cannot represent number as unsigned integer".to_string())
+        );
+        assert_eq!(
+            validate::<u8>(None, None, json!("256")),
+            Err("Input invalid: number too large (n > 255)".to_string())
+        );
+        assert_eq!(
+            validate::<u8>(
+                None,
+                None,
+                json!("99999999999999999999999999999999999999999")
+            ),
+            Err("Input invalid: number too large (n > 255)".to_string())
+        );
+    }
+
+    #[test]
+    fn i8_explicit_and_default_bounds() {
+        let min = Some(-10i8);
+        let max = Some(10i8);
+
+        assert_eq!(
+            validate(min, max, json!("-200")),
+            Err("value must be greater than or equal to '-10'".to_string())
+        );
+        assert_eq!(
+            validate(min, max, json!("200")),
+            Err("value must be less than or equal to '10'".to_string())
+        );
+        assert_eq!(
+            validate(
+                min,
+                max,
+                json!("-99999999999999999999999999999999999999999")
+            ),
+            Err("value must be greater than or equal to '-10'".to_string())
+        );
+        assert_eq!(
+            validate(min, max, json!("99999999999999999999999999999999999999999")),
+            Err("value must be less than or equal to '10'".to_string())
+        );
+
+        assert_eq!(
+            validate::<i8>(None, None, json!("-200")),
+            Err("Input invalid: number too small (n < -128)".to_string())
+        );
+        assert_eq!(
+            validate::<i8>(None, None, json!("200")),
+            Err("Input invalid: number too large (n > 127)".to_string())
+        );
     }
 }
