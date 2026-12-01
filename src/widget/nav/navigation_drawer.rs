@@ -265,7 +265,7 @@ impl PwtNavigationDrawer {
             // add indentation
             .with_optional_child((indent_level > 0).then(|| {
                 html! {
-                    <span class="pwt-flex-none" style={format!("width: {}px", indent_level * 16)}/>
+                    <span class="pwt-flex-none" style={format!("width: calc(var(--pwt-nav-menu-icon-font-size) * {indent_level})")}/>
                 }
             }))
             // add optional icon on the left
