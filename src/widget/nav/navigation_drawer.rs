@@ -264,14 +264,16 @@ impl PwtNavigationDrawer {
             .onkeydown(onkeydown)
             // add indentation
             .with_optional_child((indent_level > 0).then(|| {
-                html! {<span style={format!("width: {}px", indent_level * 16)}/>}
+                html! {
+                    <span class="pwt-flex-none" style={format!("width: {}px", indent_level * 16)}/>
+                }
             }))
             // add optional icon on the left
-            .with_optional_child(
-                item.icon_class.as_ref().map(
-                    |icon| html! { <i class={classes!(icon.to_string(), "pwt-nav-menu-icon")}/>},
-                ),
-            )
+            .with_optional_child(item.icon_class.as_ref().map(|icon| {
+                html! {
+                    <i class={classes!(icon.to_string(), "pwt-nav-menu-icon", "pwt-flex-none")}/>
+                }
+            }))
             // add menu label
             .with_child(html! {<div class="pwt-text-truncate pwt-flex-fill">{&item.label}</div>})
             // add the optional trailer
@@ -282,6 +284,7 @@ impl PwtNavigationDrawer {
                     .fixed_width()
                     .attribute("role", "none")
                     .class("pwt-nav-menu-item-arrow")
+                    .class(crate::css::Flex::None)
                     .class(open.then_some("expanded"))
                     .onclick(ontoggle)
             }))
@@ -315,7 +318,9 @@ impl PwtNavigationDrawer {
                 menu.add_child(self.render_single_item(ctx, child, active, level, open, hidden));
 
                 if let Some(submenu) = &child.submenu {
-                    let mut items = Column::new().min_height(0);
+                    // without a min-width, the grid of the animation container would widen to
+                    // the longest label instead of letting it be truncated
+                    let mut items = Column::new().min_height(0).min_width(0);
                     // hide children when this submenu is collapsed or an ancestor already is
                     for sub in submenu.children.iter() {
                         self.render_menu_entry(
