@@ -264,7 +264,7 @@ impl PwtNavigationDrawer {
             .onkeydown(onkeydown)
             // add indentation
             .with_optional_child((indent_level > 0).then(|| {
-                html! {<span style={format!("width: {}rem", (indent_level as f32) * 1.0)}/>}
+                html! {<span style={format!("width: {}px", indent_level * 16)}/>}
             }))
             // add optional icon on the left
             .with_optional_child(
