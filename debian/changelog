@@ -1,3 +1,22 @@
+rust-pwt (0.8.28) trixie; urgency=medium
+
+  * dropdown: keep focus on the input when its triggers change. Before,
+    showing or hiding a trigger moved focus away from the field. For example,
+    picking a value in an optional selector added its clear button and could
+    close a surrounding popup as if the user had clicked outside.
+
+  * navigation drawer:
+    - match nested menu item indents to the fixed 16px icon width instead of
+      basing them on the theme's font size, so nested icons align consistently
+      across themes.
+    - truncate long labels inside submenus with an ellipsis instead of
+      widening the submenu past the drawer edge. Before, a long label in a
+      submenu was clipped at the edge and pushed the expand arrows of all
+      items in that submenu out of view. Indentation, icons and arrows keep
+      their size so truncated items stay aligned with their siblings.
+
+ -- Proxmox Support Team <support@proxmox.com>  Tue, 01 Dec 2026 15:41:54 +0100
+
 rust-pwt (0.8.27) trixie; urgency=medium
 
   * form: notify the form's listeners when removing a field changes whether
