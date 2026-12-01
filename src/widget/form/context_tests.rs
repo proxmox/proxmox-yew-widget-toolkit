@@ -466,6 +466,33 @@ fn removing_an_invalid_edit_notifies_even_when_dirty_does_not_change() {
 }
 
 #[test]
+fn removing_the_only_invalid_field_notifies_the_validity_change() {
+    let form = FormContext::new();
+    let mut edited = register(&form, "edited", json!("one"));
+    edited.set_value(json!("two"));
+    let invalid = form.register_field(
+        "invalid",
+        json!(""),
+        json!(""),
+        false,
+        invalid(),
+        options(false),
+        false,
+    );
+    assert!(!form.read().is_valid());
+    let notifications = Rc::new(RefCell::new(Vec::new()));
+    let captured = notifications.clone();
+    let _observer = form.add_listener(move |form: FormContext| {
+        let form = form.read();
+        captured
+            .borrow_mut()
+            .push((form.is_valid(), form.is_dirty(), form.is_modified()));
+    });
+    drop(invalid);
+    assert_eq!(*notifications.borrow(), vec![(true, true, true)]);
+}
+
+#[test]
 fn replacing_defaults_notifies_modification_observers() {
     let form = FormContext::new();
     let mut field = register(&form, "text", json!("one"));

@@ -67,6 +67,11 @@ struct FieldRegistration {
 }
 
 impl FieldRegistration {
+    /// Whether the field keeps the form from being valid.
+    fn invalidates_form(&self) -> bool {
+        !self.options.disabled && self.result.is_err()
+    }
+
     fn is_dirty(&self) -> bool {
         if self.options.disabled {
             return false;
@@ -266,8 +271,8 @@ impl FieldHandle {
 
 impl Drop for FieldHandle {
     fn drop(&mut self) {
-        let dirty_changed = self.form_ctx.inner.borrow_mut().unregister_field(self.key);
-        if dirty_changed {
+        let state_changed = self.form_ctx.inner.borrow_mut().unregister_field(self.key);
+        if state_changed {
             self.form_ctx.notify_listeners();
         }
     }
@@ -604,7 +609,9 @@ impl FormContextState {
         if field.radio_group {
             group.radio_count = group.radio_count.saturating_sub(1);
         }
-        old_dirty != self.is_dirty() || old_modified != self.is_modified()
+        // only removing a field that kept the form from being valid can change the validity
+        let valid_changed = field.invalidates_form() && self.is_valid();
+        old_dirty != self.is_dirty() || old_modified != self.is_modified() || valid_changed
     }
 
     pub fn set_show_advanced(&mut self, show_advanced: bool) {
@@ -931,7 +938,7 @@ impl FormContextState {
 
     pub fn is_valid(&self) -> bool {
         for (_key, field) in self.fields.iter() {
-            if !field.options.disabled && field.result.is_err() {
+            if field.invalidates_form() {
                 return false;
             }
         }
